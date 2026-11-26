@@ -14,6 +14,7 @@
  * @see https://microsoft.github.io/agent-host-protocol/specification/session-channel
  */
 
+import { isDeepStrictEqual } from "node:util";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
@@ -707,17 +708,26 @@ export class SessionRegistry {
 				) {
 					return "A pending message requires an id and supported kind";
 				}
-				return userMessageRejectionReason(action.message, "A client can only queue a user message");
+				const invalid = userMessageRejectionReason(action.message, "A client can only queue a user message");
+				if (invalid) return invalid;
+				if (!session?.driver?.holdsSteering(action.id)) return undefined;
+				// Repeating what pi already has changes nothing; anything else would.
+				const held = chat?.queuedMessages?.find((message) => message.id === action.id);
+				return action.kind === PendingMessageKind.Steering && isDeepStrictEqual(action.message, held?.message)
+					? undefined
+					: "A steering message cannot be changed once pi has it";
 			}
 			case ActionType.ChatPendingMessageRemoved:
 				if (typeof action.id !== "string") return "A pending message removal requires an id";
-				if (action.kind === PendingMessageKind.Steering) {
-					return "A steering message cannot be withdrawn after pi has queued it";
+				if (action.kind !== PendingMessageKind.Steering && action.kind !== PendingMessageKind.Queued) {
+					return "Unsupported pending message kind";
 				}
-				if (action.kind !== PendingMessageKind.Queued) return "Unsupported pending message kind";
-				return chat?.queuedMessages?.some((message) => message.id === action.id)
+				if (session?.driver?.holdsSteering(action.id)) return "A steering message cannot be withdrawn once pi has it";
+				return chat?.queuedMessages?.some(
+					(message) => message.id === action.id && (message.kind ?? PendingMessageKind.Queued) === action.kind,
+				)
 					? undefined
-					: "No matching queued message to remove";
+					: "No matching pending message to remove";
 			case ActionType.ChatQueuedMessagesReordered:
 				return Array.isArray(action.order) && action.order.every((id) => typeof id === "string")
 					? undefined

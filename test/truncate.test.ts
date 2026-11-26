@@ -149,7 +149,7 @@ async function startFixture(
 			return {
 				subscribe: () => () => {},
 				prompt: async () => {},
-				steer: async () => {},
+				steer: async () => "queued",
 				abort: async () => {},
 				truncate: async (entryId) => {
 					truncated.push(entryId);

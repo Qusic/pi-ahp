@@ -139,7 +139,7 @@ async function fixture(t: TestContext, createBackend?: BackendFactory) {
 			(() => ({
 				subscribe: () => () => {},
 				prompt: () => prompt.promise,
-				steer: async () => {},
+				steer: async () => "queued",
 				abort: async () => prompt.resolve(),
 			})),
 	});

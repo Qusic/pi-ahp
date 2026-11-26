@@ -49,7 +49,7 @@ it("wires product services through createPiHost", async (t) => {
 		createBackend: () => ({
 			subscribe: () => () => {},
 			prompt: async () => {},
-			steer: async () => {},
+			steer: async () => "queued",
 			abort: async () => {},
 		}),
 		deleteFile: () => ({ ok: true }),

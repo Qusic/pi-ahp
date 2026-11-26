@@ -18,6 +18,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
 	type ChatState,
+	type Message,
 	MessageAttachmentKind,
 	MessageKind,
 	PendingMessageKind,
@@ -52,6 +53,11 @@ class ScriptedBackend implements PiBackend {
 	readonly promptImages: Array<ImageContent[] | undefined> = [];
 	readonly steers: string[] = [];
 	readonly steeringImages: Array<ImageContent[] | undefined> = [];
+	readonly steeringSignals: Array<AbortSignal | undefined> = [];
+	/** pi's steering queue: messages it took and has not injected yet. */
+	readonly steeringQueue: string[] = [];
+	/** How pi answers a steer: queue it, let an extension handle it, or refuse it. */
+	steerOutcome: "queued" | "handled" | Error = "queued";
 	promptCalls = 0;
 	promptGate: Promise<void> | undefined;
 	aborts = 0;
@@ -99,9 +105,29 @@ class ScriptedBackend implements PiBackend {
 		}
 	}
 
-	async steer(text: string, images?: ImageContent[]): Promise<void> {
+	async steer(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<"queued" | "handled"> {
 		this.steers.push(text);
 		this.steeringImages.push(images);
+		this.steeringSignals.push(signal);
+		if (this.steerOutcome instanceof Error) throw this.steerOutcome;
+		if (this.steerOutcome === "queued") {
+			this.steeringQueue.push(text);
+			this.emit(agentEvent({ type: "queue_update", steering: [...this.steeringQueue], followUp: [] }));
+		}
+		return this.steerOutcome;
+	}
+
+	/** Injects the oldest queued steering message, as pi does between model calls. */
+	injectSteering(): void {
+		const text = this.steeringQueue.shift();
+		this.emit(agentEvent({ type: "queue_update", steering: [...this.steeringQueue], followUp: [] }));
+		this.emit(agentEvent({ type: "message_start", message: { role: "user", content: text } }));
+		this.emit(agentEvent({ type: "message_end", message: { role: "user", content: text } }));
+	}
+
+	clearQueue(): void {
+		this.steeringQueue.length = 0;
+		this.emit(agentEvent({ type: "queue_update", steering: [], followUp: [] }));
 	}
 
 	async abort(): Promise<void> {
@@ -138,19 +164,29 @@ function turnShape(turn: ChatState["turns"][number]) {
 	return { id: turn.id, text: turn.message.text, state: turn.state };
 }
 
-function say(text: string): AgentSessionEvent[] {
-	const event = (value: object): AgentSessionEvent => value as unknown as AgentSessionEvent;
+function agentEvent(value: object): AgentSessionEvent {
+	return value as unknown as AgentSessionEvent;
+}
+
+/** One assistant message, the model's answer between steering injections. */
+function reply(text: string): AgentSessionEvent[] {
 	return [
-		event({ type: "agent_start" }),
-		event({ type: "message_start", message: { role: "assistant" } }),
-		event({
+		agentEvent({ type: "message_start", message: { role: "assistant" } }),
+		agentEvent({
 			type: "message_update",
 			message: { role: "assistant" },
 			assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text },
 		}),
-		event({ type: "message_end", message: { role: "assistant", stopReason: "stop" } }),
-		event({ type: "agent_end", messages: [], willRetry: false }),
-		event({ type: "agent_settled" }),
+		agentEvent({ type: "message_end", message: { role: "assistant", stopReason: "stop" } }),
+	];
+}
+
+function say(text: string): AgentSessionEvent[] {
+	return [
+		agentEvent({ type: "agent_start" }),
+		...reply(text),
+		agentEvent({ type: "agent_end", messages: [], willRetry: false }),
+		agentEvent({ type: "agent_settled" }),
 	];
 }
 
@@ -221,6 +257,39 @@ describe("chat driver", () => {
 	afterEach(async () => {
 		await fixture.close();
 	});
+
+	function chatState(): ChatState {
+		return fixture.host.store.get(fixture.chatChannel) as ChatState;
+	}
+
+	function setPending(kind: PendingMessageKind, id: string, message: Message | string): void {
+		fixture.client.dispatch(fixture.chatChannel, {
+			type: ActionType.ChatPendingMessageSet,
+			kind,
+			id,
+			message: typeof message === "string" ? { text: message, origin: { kind: MessageKind.User } } : message,
+		});
+	}
+
+	/** Starts a turn that runs until the test emits `agent_settled`. */
+	async function startLongRunningTurn(turnId: string): Promise<void> {
+		fixture.client.dispatch(fixture.chatChannel, {
+			type: ActionType.ChatTurnStarted,
+			turnId,
+			startedAt: new Date().toISOString(),
+			message: { text: "long running", origin: { kind: MessageKind.User } },
+		});
+		await eventually("the long-running prompt to reach the backend", () => backend.prompts.length === 1);
+	}
+
+	function emit(events: AgentSessionEvent[]): void {
+		for (const event of events) backend.emit(event);
+	}
+
+	async function untilIdle(turns: number): Promise<ChatState> {
+		await eventually(`${turns} turns to finish`, () => !chatState().activeTurn && chatState().turns.length === turns);
+		return chatState();
+	}
 
 	it("creates the session's default chat and points defaultChat at it", async () => {
 		const session = fixture.host.store.get(fixture.sessionChannel) as SessionState;
@@ -377,53 +446,149 @@ describe("chat driver", () => {
 		assert.equal(completed.turns.at(-1)?.state, TurnState.Complete);
 	});
 
-	it("starts the next queued message, not steering pi already took", async () => {
-		fixture.client.dispatch(fixture.chatChannel, {
-			type: ActionType.ChatTurnStarted,
-			turnId: "t-steered",
-			startedAt: new Date().toISOString(),
-			message: { text: "long running", origin: { kind: MessageKind.User } },
-		});
-		await eventually("the active prompt to reach the backend", () => backend.prompts.length === 1);
-
-		for (const [kind, id, text] of [
-			[PendingMessageKind.Steering, "steer-a", "first steer"],
-			[PendingMessageKind.Steering, "steer-b", "second steer"],
-			[PendingMessageKind.Queued, "q-next", "queued next"],
-		] as const) {
-			fixture.client.dispatch(fixture.chatChannel, {
-				type: ActionType.ChatPendingMessageSet,
-				kind,
-				id,
-				message: { text, origin: { kind: MessageKind.User } },
-			});
-		}
+	it("shows steering pi injects as its own turn, with the client's message", async () => {
+		await startLongRunningTurn("t-root");
+		const message = {
+			text: "focus on tests",
+			origin: { kind: MessageKind.User },
+			attachments: [embeddedText("steering context", "notes.txt")],
+		};
+		setPending(PendingMessageKind.Steering, "steer-1", message);
 		await fixture.client.ping();
 
-		// pi takes both, then injects them one per model call, its default mode.
-		for (const event of [
-			{ type: "queue_update", steering: ["first steer", "second steer"], followUp: [] },
-			{ type: "message_start", message: { role: "assistant" } },
-			{ type: "message_end", message: { role: "assistant", stopReason: "stop" } },
-			{ type: "queue_update", steering: ["second steer"], followUp: [] },
-			{ type: "message_start", message: { role: "user", content: "first steer" } },
-			{ type: "message_end", message: { role: "user" } },
-			{ type: "message_start", message: { role: "assistant" } },
-			{ type: "message_end", message: { role: "assistant", stopReason: "stop" } },
-			{ type: "queue_update", steering: [], followUp: [] },
-			{ type: "message_start", message: { role: "user", content: "second steer" } },
-			{ type: "message_end", message: { role: "user" } },
-			{ type: "message_start", message: { role: "assistant" } },
-			{ type: "message_end", message: { role: "assistant", stopReason: "stop" } },
-			{ type: "agent_settled" },
-		])
-			backend.emit(event as unknown as AgentSessionEvent);
+		emit(reply("working"));
+		backend.injectSteering();
 
-		await eventually("the queued message to run", () => {
-			const chat = fixture.host.store.get(fixture.chatChannel) as ChatState;
-			return chat.activeTurn === undefined && chat.turns.at(-1)?.message.text === "queued next";
-		});
+		// pi keeps only text, so the turn has to come from the pending entry.
+		assert.deepEqual(chatState().activeTurn?.message, message);
+		assert.equal(chatState().queuedMessages, undefined);
+	});
+
+	it("gives each steering message pi injects its own turn, in order, before the queue", async () => {
+		await startLongRunningTurn("t-steered");
+		setPending(PendingMessageKind.Steering, "steer-a", "first steer");
+		setPending(PendingMessageKind.Steering, "steer-b", "second steer");
+		setPending(PendingMessageKind.Queued, "q-next", "queued next");
+		await fixture.client.ping();
+
+		// One injection per model call: pi's default `steeringMode`.
+		emit(reply("working"));
+		backend.injectSteering();
+		emit(reply("first answer"));
+		backend.injectSteering();
+		emit([...reply("second answer"), agentEvent({ type: "agent_settled" })]);
+
+		const chat = await untilIdle(4);
+		assert.deepEqual(
+			chat.turns.map((turn) => turn.message.text),
+			["long running", "first steer", "second steer", "queued next"],
+		);
 		assert.deepEqual(backend.prompts, ["long running", "queued next"]);
+	});
+
+	it("runs steering pi did not inject next, ahead of the queue", async () => {
+		await startLongRunningTurn("t-late");
+		setPending(PendingMessageKind.Queued, "queued", "queued after");
+		setPending(PendingMessageKind.Steering, "late", "too late");
+		await fixture.client.ping();
+
+		emit([agentEvent({ type: "agent_settled" })]);
+
+		await untilIdle(3);
+		assert.deepEqual(backend.prompts, ["long running", "too late", "queued after"]);
+		assert.deepEqual(backend.steeringQueue, [], "pi must not deliver it again");
+		assert.equal(backend.steeringSignals[0]?.aborted, true, "steering still on its way to pi must stop with the run");
+	});
+
+	it("runs steering sent while idle as a turn of its own", async () => {
+		setPending(PendingMessageKind.Steering, "idle", "steer while idle");
+
+		await untilIdle(1);
+		assert.deepEqual(backend.prompts, ["steer while idle"]);
+		assert.deepEqual(backend.steers, []);
+	});
+
+	it("keeps steering pi has: a repeat is ignored, a change or withdrawal refused", async () => {
+		await startLongRunningTurn("t-held");
+		const message = { text: "keep going", origin: { kind: MessageKind.User } };
+		setPending(PendingMessageKind.Steering, "held", message);
+		setPending(PendingMessageKind.Steering, "held", message);
+		setPending(PendingMessageKind.Steering, "held", "something else");
+		setPending(PendingMessageKind.Queued, "held", message);
+		fixture.client.dispatch(fixture.chatChannel, {
+			type: ActionType.ChatPendingMessageRemoved,
+			kind: PendingMessageKind.Steering,
+			id: "held",
+		});
+		await fixture.client.ping();
+
+		assert.deepEqual(backend.steers, ["keep going"]);
+		assert.deepEqual(chatState().queuedMessages, [{ id: "held", kind: PendingMessageKind.Steering, message }]);
+	});
+
+	it("runs steering pi will not take after the turn, editable until then", async () => {
+		await startLongRunningTurn("t-refused");
+		backend.steerOutcome = new Error('Extension command "/review" cannot be queued.');
+		setPending(PendingMessageKind.Steering, "refused", "/review");
+		await fixture.client.ping();
+		setPending(PendingMessageKind.Steering, "refused", "/review src");
+		await fixture.client.ping();
+
+		emit([agentEvent({ type: "agent_settled" })]);
+
+		await untilIdle(2);
+		assert.deepEqual(backend.prompts, ["long running", "/review src"]);
+	});
+
+	it("drops steering an extension handled instead of pi", async () => {
+		await startLongRunningTurn("t-handled");
+		backend.steerOutcome = "handled";
+		setPending(PendingMessageKind.Steering, "handled", "handled elsewhere");
+		await fixture.client.ping();
+		assert.deepEqual(backend.steers, ["handled elsewhere"]);
+		assert.equal(chatState().queuedMessages, undefined);
+
+		emit([agentEvent({ type: "agent_settled" })]);
+
+		await untilIdle(1);
+		assert.deepEqual(backend.prompts, ["long running"]);
+	});
+
+	it("leaves pending input to the user after a failed turn", async () => {
+		await startLongRunningTurn("t-fails");
+		setPending(PendingMessageKind.Queued, "after-error", "not yet");
+		setPending(PendingMessageKind.Steering, "steer-after-error", "nor this");
+		await fixture.client.ping();
+
+		emit([
+			agentEvent({ type: "message_start", message: { role: "assistant" } }),
+			agentEvent({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "down" } }),
+			agentEvent({ type: "agent_settled" }),
+		]);
+
+		const chat = await untilIdle(1);
+		assert.equal(chat.turns[0]?.state, TurnState.Error);
+		assert.deepEqual(backend.prompts, ["long running"]);
+		assert.deepEqual(
+			chat.queuedMessages?.map(({ id, kind }) => ({ id, kind })),
+			[
+				{ id: "after-error", kind: PendingMessageKind.Queued },
+				{ id: "steer-after-error", kind: PendingMessageKind.Steering },
+			],
+		);
+		assert.deepEqual(backend.steeringQueue, []);
+
+		// pi no longer has the steering, so the user may withdraw it.
+		fixture.client.dispatch(fixture.chatChannel, {
+			type: ActionType.ChatPendingMessageRemoved,
+			kind: PendingMessageKind.Steering,
+			id: "steer-after-error",
+		});
+		await fixture.client.ping();
+		assert.deepEqual(
+			chatState().queuedMessages?.map((entry) => entry.id),
+			["after-error"],
+		);
 	});
 
 	it("does not start a prompt cancelled during model selection", async () => {
@@ -444,29 +609,27 @@ describe("chat driver", () => {
 			});
 			await eventually("model selection to start", () => backend.selections === 1);
 			fixture.client.dispatch(fixture.chatChannel, {
-				type: ActionType.ChatPendingMessageSet,
-				kind: PendingMessageKind.Queued,
-				id: "after-select-cancel",
-				message: { text: "run after selection cancellation", origin: { kind: MessageKind.User } },
-			});
-			fixture.client.dispatch(fixture.chatChannel, {
 				type: ActionType.ChatTurnCancelled,
 				turnId: "t-select-cancel",
 				duration: 0,
 			});
 			await eventually("preflight cancellation to reach the backend", () => backend.aborts === 1);
+			fixture.client.dispatch(fixture.chatChannel, {
+				type: ActionType.ChatTurnStarted,
+				turnId: "t-after-select-cancel",
+				startedAt: new Date().toISOString(),
+				message: { text: "run after selection cancellation", origin: { kind: MessageKind.User } },
+			});
+			await fixture.client.ping();
+			assert.equal(backend.promptCalls, 0, "the next turn must wait for the cancelled one to settle");
 
 			releaseSelection();
-			await eventually(
-				"queued work to complete after cancelled preflight settles",
-				() => (fixture.host.store.get(fixture.chatChannel) as ChatState).turns.length === 2,
-			);
+			const completed = await untilIdle(2);
 			assert.deepEqual(backend.prompts, ["run after selection cancellation"]);
-			const completed = fixture.host.store.get(fixture.chatChannel) as ChatState;
 			assert.deepEqual(completed.turns.map(turnShape), [
 				{ id: "t-select-cancel", text: "do not run", state: TurnState.Cancelled },
 				{
-					id: "turn-after-select-cancel",
+					id: "t-after-select-cancel",
 					text: "run after selection cancellation",
 					state: TurnState.Complete,
 				},
@@ -506,28 +669,27 @@ describe("chat driver", () => {
 			});
 			await eventually("backend preflight to start", () => backend.promptCalls === 1);
 			fixture.client.dispatch(fixture.chatChannel, {
-				type: ActionType.ChatPendingMessageSet,
-				kind: PendingMessageKind.Queued,
-				id: "after-preflight-cancel",
-				message: { text: "run after image preflight", origin: { kind: MessageKind.User } },
-			});
-			fixture.client.dispatch(fixture.chatChannel, {
 				type: ActionType.ChatTurnCancelled,
 				turnId: "t-preflight-cancel",
 				duration: 0,
 			});
 			await eventually("preflight cancellation to reach the backend", () => backend.aborts === 1);
+			fixture.client.dispatch(fixture.chatChannel, {
+				type: ActionType.ChatTurnStarted,
+				turnId: "t-after-preflight-cancel",
+				startedAt: new Date().toISOString(),
+				message: { text: "run after image preflight", origin: { kind: MessageKind.User } },
+			});
+			await fixture.client.ping();
+			assert.equal(backend.promptCalls, 1, "the next turn must wait for the cancelled one to settle");
 
 			releasePreflight();
-			await eventually(
-				"queued work to complete after backend preflight settles",
-				() => (fixture.host.store.get(fixture.chatChannel) as ChatState).turns.length === 2,
-			);
+			const completed = await untilIdle(2);
 			assert.deepEqual(backend.prompts, ["run after image preflight"]);
-			assert.deepEqual((fixture.host.store.get(fixture.chatChannel) as ChatState).turns.map(turnShape), [
+			assert.deepEqual(completed.turns.map(turnShape), [
 				{ id: "t-preflight-cancel", text: "do not run", state: TurnState.Cancelled },
 				{
-					id: "turn-after-preflight-cancel",
+					id: "t-after-preflight-cancel",
 					text: "run after image preflight",
 					state: TurnState.Complete,
 				},
@@ -537,16 +699,8 @@ describe("chat driver", () => {
 		}
 	});
 
-	it("anchors a cancelled turn before resuming queued work", async () => {
-		fixture.client.dispatch(fixture.chatChannel, {
-			type: ActionType.ChatTurnStarted,
-			turnId: "t-cancel",
-			startedAt: new Date().toISOString(),
-			message: { text: "long running", origin: { kind: MessageKind.User } },
-		});
-		await eventually("the cancellable prompt to reach the backend", () => backend.prompts.length === 1);
-		assert.equal((fixture.host.store.get(fixture.chatChannel) as ChatState).activeTurn?.id, "t-cancel");
-
+	it("anchors a cancelled turn and leaves pending input waiting", async () => {
+		await startLongRunningTurn("t-cancel");
 		const live = must(fixture.sessions.get(fixture.sessionChannel));
 		// AgentSession notifies listeners, then records the same user message.
 		const userMessage = { role: "user", content: "long running", timestamp: 0 } as const;
@@ -556,32 +710,29 @@ describe("chat driver", () => {
 		const abortedEntry = live.sessionManager.appendMessage(
 			fauxAssistantMessage([], { stopReason: "aborted", timestamp: 0 }),
 		);
+		setPending(PendingMessageKind.Queued, "queued", "run later");
+		setPending(PendingMessageKind.Steering, "steering", "steer later");
+		await fixture.client.ping();
 
-		fixture.client.dispatch(fixture.chatChannel, {
-			type: ActionType.ChatPendingMessageSet,
-			kind: PendingMessageKind.Queued,
-			id: "after-cancel",
-			message: { text: "run after cancel", origin: { kind: MessageKind.User } },
-		});
 		fixture.client.dispatch(fixture.chatChannel, {
 			type: ActionType.ChatTurnCancelled,
 			turnId: "t-cancel",
 			duration: 0,
 		});
 
-		await eventually("cancellation to reach the backend", () => backend.aborts === 1);
-		await eventually(
-			"queued work to complete after backend cancellation",
-			() => (fixture.host.store.get(fixture.chatChannel) as ChatState).turns.length === 2,
+		await eventually("the cancelled turn to anchor", () => live.turnAnchors.get("t-cancel") === abortedEntry);
+		const chat = chatState();
+		assert.equal(chat.activeTurn, undefined);
+		assert.equal(chat.turns.at(-1)?.state, TurnState.Cancelled);
+		assert.deepEqual(
+			chat.queuedMessages?.map(({ id, kind }) => ({ id, kind })),
+			[
+				{ id: "queued", kind: PendingMessageKind.Queued },
+				{ id: "steering", kind: PendingMessageKind.Steering },
+			],
 		);
-		const chat = fixture.host.store.get(fixture.chatChannel) as ChatState;
-		const session = fixture.host.store.get(fixture.sessionChannel) as SessionState;
-		assert.equal(chat.turns.find((turn) => turn.id === "t-cancel")?.state, TurnState.Cancelled);
-		assert.equal(chat.turns.at(-1)?.message.text, "run after cancel");
-		assert.equal(chat.turns.at(-1)?.state, TurnState.Complete);
-		assert.equal(session.chats[0]?.status, chat.status);
-
-		assert.equal(live.turnAnchors.get("t-cancel"), abortedEntry, "cancelled turn must anchor before queued work");
+		assert.deepEqual(backend.prompts, ["long running"]);
+		assert.deepEqual(backend.steeringQueue, []);
 	});
 });
 
@@ -620,7 +771,7 @@ describe("chat driver — backend failure", () => {
 		const backend: PiBackend = {
 			subscribe: () => () => {},
 			prompt: () => Promise.reject(new Error("model unavailable")),
-			steer: () => Promise.resolve(),
+			steer: async () => "queued",
 			abort: () => Promise.resolve(),
 		};
 		const sessions = new SessionRegistry({
@@ -684,7 +835,7 @@ describe("chat driver — prompt settlement", () => {
 		const backend: PiBackend = {
 			subscribe: () => () => undefined,
 			prompt: async () => undefined,
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => undefined,
 		};
 		const driver = new ChatDriver({ host, chatChannel: chat, backend });
@@ -722,7 +873,7 @@ describe("chat driver — prompt settlement", () => {
 				])
 					notify(event as AgentSessionEvent);
 			},
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => undefined,
 		};
 		const driver = new ChatDriver({ host, chatChannel: chat, backend, recordTurnAnchor: (id) => anchors.push(id) });
@@ -753,7 +904,7 @@ describe("chat driver — prompt settlement", () => {
 				notify({ type: "agent_settled", aborted: false });
 				throw new Error("prompt failed after settlement");
 			},
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => undefined,
 		};
 		const driver = new ChatDriver({ host, chatChannel: chat, backend });
@@ -785,7 +936,7 @@ describe("chat driver — prompt settlement", () => {
 					release = resolve;
 				});
 			},
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => release?.(),
 		};
 		const driver = new ChatDriver({ host, chatChannel: chat, backend });
@@ -800,99 +951,5 @@ describe("chat driver — prompt settlement", () => {
 		release();
 		await eventually("the promise to close the turn", () => (host.store.get(chat) as ChatState).turns.length === 1);
 		assert.equal((host.store.get(chat) as ChatState).turns[0]?.state, TurnState.Complete);
-	});
-});
-
-describe("steering message lifetime", () => {
-	it("clears the pending message once pi consumes it", async (t) => {
-		const metadataDir = mkdtempSync(join(tmpdir(), "pi-ahp-steering-metadata-"));
-		t.after(() => rmSync(metadataDir, { recursive: true, force: true }));
-		// The failure this covers looks like a hang: pi injects the steering
-		// message into the run, but `ChatState.steeringMessage` never clears, so
-		// the client shows it as forever unsent even though the model got it.
-		const host = new AhpHost();
-		installRootChannel(host, []);
-
-		const listeners = new Set<(event: AgentSessionEvent) => void>();
-		let releasePrompt: (() => void) | undefined;
-		const emit = (event: object): void => {
-			for (const listener of listeners) {
-				listener(event as unknown as AgentSessionEvent);
-			}
-		};
-		const backend: PiBackend = {
-			subscribe: (listener) => {
-				listeners.add(listener);
-				return () => listeners.delete(listener);
-			},
-			prompt: async () => {
-				emit({ type: "agent_start" });
-				await new Promise<void>((resolve) => {
-					releasePrompt = resolve;
-				});
-			},
-			steer: async () => {
-				// pi acknowledges the message by growing its queue…
-				emit({ type: "queue_update", steering: ["focus on tests"], followUp: [] });
-			},
-			abort: async () => releasePrompt?.(),
-		};
-
-		const sessions = new SessionRegistry({
-			host,
-			metadata: new MetadataStore(metadataDir),
-			createBackend: () => backend,
-			createSessionManager: inMemorySessionManagerFactory,
-		});
-		host.serve({
-			sessions: {
-				create: (params) => sessions.create(params),
-				dispose: (channel) => sessions.dispose(channel),
-			},
-		});
-		const server = await serveWebSocket(host, { host: "127.0.0.1", port: 0 });
-		const client = new Client(await WebSocketTransport.connect(`ws://127.0.0.1:${server.port}`));
-		client.connect();
-		await client.initialize({ clientId: "steer-client", protocolVersions: SUPPORTED_PROTOCOL_VERSIONS });
-
-		try {
-			const id = randomUUID();
-			const chat = chatUri(id);
-			await client.request("createSession", { channel: sessionUri(id) });
-			await client.subscribe(chat);
-
-			client.dispatch(chat, {
-				type: ActionType.ChatTurnStarted,
-				turnId: "t1",
-				startedAt: new Date().toISOString(),
-				message: { text: "go", origin: { kind: MessageKind.User } },
-			});
-			client.dispatch(chat, {
-				type: ActionType.ChatPendingMessageSet,
-				kind: PendingMessageKind.Steering,
-				id: "steer-1",
-				message: { text: "focus on tests", origin: { kind: MessageKind.User } },
-			});
-
-			await eventually(
-				"the steering message to enter protocol state",
-				() => (host.store.get(chat) as ChatState).steeringMessage !== undefined,
-			);
-
-			// …and consumes it by shrinking the queue right before injecting.
-			emit({ type: "queue_update", steering: [], followUp: [] });
-
-			await eventually(
-				"the consumed steering message to leave protocol state",
-				() => (host.store.get(chat) as ChatState).steeringMessage === undefined,
-			);
-
-			// The text itself is not recorded here — pi delivers it as an
-			// ordinary user message, and the mapper turns that into its own
-			// turn. Only the pending slot is cleared by this path.
-		} finally {
-			await client.shutdown();
-			await server.close();
-		}
 	});
 });

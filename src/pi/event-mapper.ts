@@ -32,6 +32,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
 	MessageKind,
+	type PendingMessage,
 	ResponsePartKind,
 	type StateAction,
 	ToolCallConfirmationReason,
@@ -143,18 +144,21 @@ function textOf(content: ToolResultContent[] | undefined): string {
 		.trim();
 }
 
-/**
- * Maps one AHP turn.
- *
- * A mapper instance is created when a turn starts and discarded when it ends;
- * all per-turn identity (message ordinal, open parts, live tool calls) lives
- * here rather than on the host.
- */
 export interface TurnMapperOptions {
 	/** Renders tool paths relative to it, so activity reads as `Reading src/x.ts`. */
 	readonly workingDirectory?: string;
+	/** The pending entry an injected user message delivers, if any; its turn then starts from that entry. */
+	readonly takeSteering?: () => PendingMessage | undefined;
 }
 
+/**
+ * Maps one `prompt()` into AHP turns: usually one, more when pi injects
+ * steering.
+ *
+ * A mapper is created when the prompt starts and discarded once it settles;
+ * all per-prompt identity (the current turn, message ordinal, open parts, live
+ * tool calls) lives here rather than on the host.
+ */
 export class TurnMapper {
 	/** The turn currently being mapped. Changes when a message is injected mid-run. */
 	#turnId: string;
@@ -165,12 +169,13 @@ export class TurnMapper {
 
 	/** Which assistant message we are on, 0-based, across the whole turn. */
 	#messageOrdinal = -1;
+	/** Nothing has streamed yet, so a user message is the run's own prompt. */
+	#awaitingPrompt = true;
 	/** Open parts of the *current* assistant message, keyed by contentIndex. */
 	#parts = new Map<number, OpenPart>();
 	/** contentIndex → toolCallId, for correlating streaming deltas. */
 	#toolCallsByIndex = new Map<number, string>();
-	/** Tool calls that reached `ready` and have not completed. */
-	/** Live tool calls, against how each should be described once it ends. */
+	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
 	readonly #liveToolCalls = new Map<string, string>();
 	#result: TurnResult = { outcome: "complete" };
 	/** Streaming error for the current assistant message, not an earlier retry. */
@@ -247,6 +252,7 @@ export class TurnMapper {
 		if (event.message?.role !== "assistant") {
 			return [];
 		}
+		this.#awaitingPrompt = false;
 		// A new assistant message restarts contentIndex at 0, so the part map
 		// must not leak across messages.
 		this.#messageOrdinal += 1;
@@ -309,15 +315,17 @@ export class TurnMapper {
 	 * message, which also matches how pi's own TUI shows it.
 	 *
 	 * The first user message of a run is the prompt itself, which the client
-	 * already opened the turn with, so only later ones split.
+	 * already opened the turn with, so only later ones split. Steering this host
+	 * handed to pi starts its turn from the client's own message, which carries
+	 * more than pi keeps, and with `queuedMessageId` to retire its pending entry.
 	 */
 	#onInjectedMessage(message: { content?: unknown }): StateAction[] {
-		if (this.#messageOrdinal < 0) {
-			// Nothing has streamed yet: this is the run's own prompt.
+		if (this.#awaitingPrompt) {
+			this.#awaitingPrompt = false;
 			return [];
 		}
 
-		const injected = userMessageFromPiContent(message.content);
+		const steering = this.#options.takeSteering?.();
 		const completed = this.#terminalAction();
 
 		this.#injectedCount += 1;
@@ -336,7 +344,8 @@ export class TurnMapper {
 				type: ActionType.ChatTurnStarted,
 				turnId: this.#turnId,
 				startedAt: new Date(this.#turnStartedAt).toISOString(),
-				message: injected,
+				message: steering?.message ?? userMessageFromPiContent(message.content),
+				...(steering ? { queuedMessageId: steering.id } : {}),
 			},
 		];
 	}

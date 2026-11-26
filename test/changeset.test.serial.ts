@@ -105,7 +105,7 @@ describe("Git changesets", () => {
 			createBackend: () => ({
 				subscribe: () => () => {},
 				prompt: async () => {},
-				steer: async () => {},
+				steer: async () => "queued",
 				abort: async () => {},
 			}),
 			deleteFile: () => ({ ok: true }),
@@ -409,7 +409,7 @@ it("resumes changeset updates when durable session deletion fails", async () => 
 		createBackend: () => ({
 			subscribe: () => () => {},
 			prompt: async () => {},
-			steer: async () => {},
+			steer: async () => "queued",
 			abort: async () => {},
 		}),
 		deleteFile: () => {

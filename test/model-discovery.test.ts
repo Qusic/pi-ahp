@@ -71,7 +71,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 			createBackend: () => ({
 				subscribe: () => () => {},
 				prompt: async () => {},
-				steer: async () => {},
+				steer: async () => "queued",
 				abort: async () => {},
 				currentSelection: () => selection,
 			}),

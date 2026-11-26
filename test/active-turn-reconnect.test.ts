@@ -46,8 +46,9 @@ class ControlledBackend implements PiBackend {
 		});
 	}
 
-	async steer(text: string): Promise<void> {
+	async steer(text: string): Promise<"queued"> {
 		this.steers.push(text);
+		return "queued";
 	}
 
 	async abort(): Promise<void> {

@@ -716,6 +716,29 @@ describe("event mapper — injected messages", () => {
 		assert.equal(state.turns[1]?.message.text, "try another way");
 	});
 
+	it("gives each of several messages injected together its own turn", () => {
+		// pi's `steeringMode: "all"` injects every pending message before the next model call.
+		const { state } = runTurn([
+			pi.agentStart(),
+			pi.assistantStart(),
+			pi.text(0, "working"),
+			pi.assistantEnd(),
+			event({ type: "message_start", message: { role: "user", content: "first" } }),
+			event({ type: "message_end", message: { role: "user", content: "first" } }),
+			event({ type: "message_start", message: { role: "user", content: "second" } }),
+			event({ type: "message_end", message: { role: "user", content: "second" } }),
+			pi.assistantStart(),
+			pi.text(0, "both"),
+			pi.assistantEnd(),
+			pi.settled(),
+		]);
+
+		assert.deepEqual(
+			state.turns.map((turn) => turn.message.text),
+			["Hello", "first", "second"],
+		);
+	});
+
 	it("does not split on the run's own opening prompt", () => {
 		// The first user message is the prompt the client already opened the
 		// turn with; splitting there would produce an empty leading turn.

@@ -9,11 +9,17 @@
  *
  * Queued messages deliberately never reach pi. The protocol's own state *is*
  * the queue — `ChatState.queuedMessages`, with ids the client chose — and the
- * host consumes the head on idle by dispatching a `chat/turnStarted` carrying
- * `queuedMessageId`, which the reducer applies atomically (create the turn,
- * drop the queue entry). Pushing the queue down to pi as well would duplicate
- * the state and, because pi consumes follow-ups *inside* the same agent run,
- * would silently merge two user messages into one turn.
+ * host starts the messages one at a time, each by dispatching a
+ * `chat/turnStarted` carrying `queuedMessageId`, which the reducer applies
+ * atomically (create the turn, drop the queue entry). Pushing the queue down to
+ * pi as well would duplicate the state and, because pi consumes follow-ups
+ * *inside* the same agent run, would silently merge two user messages into one
+ * turn.
+ *
+ * Steering is the one kind pi does see, because only pi can inject it into the
+ * run in flight. pi owns that delivery and this host mirrors it: each message
+ * pi injects becomes its own turn for the matching entry, and whatever pi still
+ * holds when the run ends comes back as pending input.
  *
  * @see https://microsoft.github.io/agent-host-protocol/specification/chat-channel
  */
@@ -27,6 +33,7 @@ import {
 	type Message,
 	MessageKind,
 	type ModelSelection,
+	type PendingMessage,
 	PendingMessageKind,
 	type StateAction,
 	type URI,
@@ -45,8 +52,14 @@ export interface PiBackend {
 	subscribe(listener: (event: AgentSessionEvent) => void): () => void;
 	/** Resolves after the whole run (including retries); the signal protects preflight after cancellation. */
 	prompt(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<void>;
-	/** Queues steering only while the owning turn's signal remains live. */
-	steer(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<void>;
+	/**
+	 * Gives pi a steering message for the run in flight, failing once the signal
+	 * has ended. Resolves `"handled"` when an extension took the message instead
+	 * of pi queueing it.
+	 */
+	steer(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<"queued" | "handled">;
+	/** Drops the input pi has queued but not delivered yet. */
+	clearQueue?(): void;
 	/** Stops work that has already entered the backend. */
 	abort(): Promise<void>;
 	dispose?(): void;
@@ -85,6 +98,7 @@ interface PromptResult {
 
 interface ActiveRun {
 	readonly mapper: TurnMapper;
+	/** Ends with the run, stopping preflight and steering still on their way to pi. */
 	readonly abort: AbortController;
 	/** A prompt settled while disposal was deciding whether to cancel the turn. */
 	result?: PromptResult;
@@ -115,9 +129,11 @@ export class ChatDriver {
 	#quiesced = false;
 	/** Holds preflight until an abort succeeds or failed disposal resumes it. */
 	#quiescence: { readonly wait: Promise<void>; readonly release: () => void } | undefined;
-	/** Id of the steering message pi has been handed but not yet consumed. */
-	#pendingSteeringId: string | undefined;
-	/** Last steering-queue length pi reported, to detect a consumption. */
+	/** Steering ids handed to pi this run and still in its queue, in pi's delivery order. */
+	#handedOff: string[] = [];
+	/** Steering ids pi took from its queue to inject next, oldest first. */
+	#taken: string[] = [];
+	/** Last steering-queue length pi reported, to detect a delivery. */
 	#steeringQueueLength = 0;
 
 	constructor(options: ChatDriverOptions) {
@@ -139,6 +155,15 @@ export class ChatDriver {
 	/** Whether a turn is currently mapping agent output. */
 	get busy(): boolean {
 		return this.#run !== undefined;
+	}
+
+	get #chat(): ChatState | undefined {
+		return this.#host.store.get(this.#chatChannel) as ChatState | undefined;
+	}
+
+	/** Whether pi already has this steering message, which can therefore no longer change. */
+	holdsSteering(id: string): boolean {
+		return this.#handedOff.includes(id) || this.#taken.includes(id);
 	}
 
 	/** Stops new work, aborts the active run, and waits for accepted mutations to settle. */
@@ -168,7 +193,7 @@ export class ChatDriver {
 		this.#releaseQuiescence();
 		const run = this.#run;
 		if (run?.result) this.#settlePrompt(run, run.result);
-		else this.#consumeNextQueuedMessage();
+		else this.#startNextPendingMessage();
 	}
 
 	#releaseQuiescence(): void {
@@ -227,19 +252,13 @@ export class ChatDriver {
 				this.#cancelTurn(action.turnId);
 				return true;
 			case ActionType.ChatPendingMessageSet:
-				// Steering is the only kind pi needs to know about: it is
-				// injected into the run already in flight. Queued messages stay
-				// in protocol state until this host consumes them.
-				if (action.kind === PendingMessageKind.Steering) {
-					// Remember the id so the pending message can be cleared once
-					// pi actually injects it — the client shows it as waiting
-					// until then.
-					this.#pendingSteeringId = action.id;
-					void this.#track(this.#steer(action.message));
+				// Steering goes to the run pi is working on, once. Anything else,
+				// including steering while a cancellation settles, waits in
+				// protocol state and starts at once if the chat is idle.
+				if (action.kind === PendingMessageKind.Steering && this.#run && !this.#cancellation) {
+					if (!this.holdsSteering(action.id)) this.#handOff(this.#run, action.id, action.message);
 				} else {
-					// A message queued while the chat is idle is consumed straight
-					// away; otherwise it waits for the running turn to finish.
-					this.#consumeNextQueuedMessage();
+					this.#startNextPendingMessage();
 				}
 				return true;
 			default:
@@ -249,18 +268,34 @@ export class ChatDriver {
 
 	// ── Turn lifecycle ──────────────────────────────────────────────────────
 
-	async #steer(message: Message): Promise<void> {
-		const signal = this.#run?.abort.signal;
-		try {
-			const cancellation = this.#cancellation;
-			if (cancellation) await cancellation;
-			if (signal?.aborted) return;
-			const input = messageInputForPi(message);
-			await this.#backend.steer(input.text, input.images, signal);
-		} catch (error) {
-			this.#log?.(`steer failed: ${String(error)}`);
-			this.#clearPendingSteering();
-		}
+	#handOff(run: ActiveRun, id: string, message: Message): void {
+		this.#handedOff.push(id);
+		const input = messageInputForPi(message);
+		const delivery = this.#backend.steer(input.text, input.images, run.abort.signal).then(
+			(disposition) => {
+				if (disposition === "handled" && this.#release(id)) {
+					this.#host.dispatchServerAction(this.#chatChannel, {
+						type: ActionType.ChatPendingMessageRemoved,
+						kind: PendingMessageKind.Steering,
+						id,
+					});
+				}
+			},
+			(error: unknown) => {
+				// pi refuses some input as steering, such as extension commands, but
+				// takes it as a prompt: it stays pending and runs after this turn.
+				if (this.#release(id)) this.#log?.(`pi would not take steering, so it waits: ${String(error)}`);
+			},
+		);
+		void this.#track(delivery);
+	}
+
+	/** Stops tracking a handed-off id; `false` once the run has already ended. */
+	#release(id: string): boolean {
+		const index = this.#handedOff.indexOf(id);
+		if (index < 0) return false;
+		this.#handedOff.splice(index, 1);
+		return true;
 	}
 
 	#beginRun(turnId: string): ActiveRun {
@@ -268,6 +303,7 @@ export class ChatDriver {
 		const run: ActiveRun = {
 			mapper: new TurnMapper(turnId, Date.now(), {
 				...(this.#workingDirectory ? { workingDirectory: this.#workingDirectory } : {}),
+				takeSteering: () => this.#takeInjectedSteering(),
 			}),
 			abort: new AbortController(),
 		};
@@ -328,10 +364,8 @@ export class ChatDriver {
 	}
 
 	#onAgentEvent(event: AgentSessionEvent): void {
-		// Handled before the active-turn check: a steering message is consumed
-		// during a run, but the queue can also be cleared outside one.
 		if (event.type === "queue_update") {
-			this.#reconcileSteering(event as { steering: readonly string[] });
+			this.#onSteeringQueue(event.steering);
 			return;
 		}
 
@@ -363,74 +397,70 @@ export class ChatDriver {
 	}
 
 	/**
-	 * Clears the pending steering message once pi has taken it.
+	 * Notes which handed-off messages pi took to inject.
 	 *
-	 * pi removes a queued message from its own queue immediately before the
-	 * `message_start` that injects it, emitting `queue_update` at that point
-	 * (`agent-session.ts`). Without mirroring that into
-	 * `chat/pendingMessageRemoved`, `ChatState.steeringMessage` never clears and
-	 * the client shows the message as forever unsent — even though the model
-	 * already received it.
+	 * pi takes a message off its queue right before the `message_start` that
+	 * injects it, so the queue shrinking says how many of ours come next.
 	 */
-	#reconcileSteering(event: { steering: readonly string[] }): void {
-		const length = event.steering?.length ?? 0;
-		const consumed = length < this.#steeringQueueLength;
-		this.#steeringQueueLength = length;
-		if (consumed) {
-			this.#clearPendingSteering();
-		}
+	#onSteeringQueue(steering: readonly string[]): void {
+		const taken = this.#steeringQueueLength - steering.length;
+		this.#steeringQueueLength = steering.length;
+		if (taken > 0) this.#taken.push(...this.#handedOff.splice(0, taken));
 	}
 
-	#clearPendingSteering(): void {
-		const id = this.#pendingSteeringId;
-		if (!id) {
-			return;
-		}
-		this.#pendingSteeringId = undefined;
+	/** The pending entry for the message pi is injecting, when it is steering this host handed over. */
+	#takeInjectedSteering(): PendingMessage | undefined {
+		const id = this.#taken.shift();
+		return id === undefined ? undefined : this.#chat?.queuedMessages?.find((message) => message.id === id);
+	}
 
-		// The injected text is not recorded here: pi delivers it as an ordinary
-		// user message, which the mapper turns into its own turn — the same
-		// shape it will have when the session is later rebuilt from disk.
-		this.#host.dispatchServerAction(this.#chatChannel, {
-			type: ActionType.ChatPendingMessageRemoved,
-			kind: PendingMessageKind.Steering,
-			id,
-		});
+	/**
+	 * Takes back the steering pi has not injected when a run ends. The entries
+	 * stay pending as steering; VS Code takes one that turns into queued input
+	 * as withdrawn.
+	 */
+	#takeBackSteering(): void {
+		if (this.#handedOff.length === 0 && this.#taken.length === 0) return;
+		this.#handedOff = [];
+		this.#taken = [];
+		this.#steeringQueueLength = 0;
+		this.#backend.clearQueue?.();
 	}
 
 	#finishTurn(outcome?: "complete" | "cancelled" | "error", message?: string): void {
 		const run = this.#run;
 		if (!run) return;
-		for (const action of run.mapper.finish(outcome, message)) {
+		const actions = run.mapper.finish(outcome, message);
+		for (const action of actions) {
 			this.#host.dispatchServerAction(this.#chatChannel, action);
 		}
 		this.#recordAnchorIfPersisted(run.mapper.turnId);
 		this.#persistedInputTurns.clear();
 		this.#run = undefined;
-		// A turn that ends without consuming its steering message must not leave
-		// it pending for the next one.
-		this.#clearPendingSteering();
-		this.#consumeNextQueuedMessage();
+		run.abort.abort();
+		this.#takeBackSteering();
+		// Like pi itself, only a run that completed moves on to the next input.
+		if (actions.some((action) => action.type === ActionType.ChatTurnComplete)) this.#startNextPendingMessage();
 	}
 
 	/**
-	 * Starts the next queued message, if any. Steering shares `queuedMessages`
-	 * but goes to pi through `steer`, so it is skipped here.
+	 * Starts the next pending message as a turn: steering first, as it missed the
+	 * run it was meant for, then the queue.
 	 *
 	 * The `queuedMessageId` is what makes this atomic: the reducer creates the
 	 * active turn and removes that entry from `queuedMessages` in one step, so
 	 * no client can observe a state where the message is both queued and
 	 * running.
 	 */
-	#consumeNextQueuedMessage(): void {
-		if (this.#quiesced || this.#cancellation) {
+	#startNextPendingMessage(): void {
+		if (this.#quiesced || this.#cancellation || this.#run) {
 			return;
 		}
-		const state = this.#host.store.get(this.#chatChannel) as ChatState | undefined;
-		const next = state?.queuedMessages?.find(
-			(message) => (message.kind ?? PendingMessageKind.Queued) === PendingMessageKind.Queued,
-		);
-		if (!next || this.#run) return;
+		const pending = this.#chat?.queuedMessages ?? [];
+		const next =
+			pending.find((message) => message.kind === PendingMessageKind.Steering) ??
+			pending.find((message) => (message.kind ?? PendingMessageKind.Queued) === PendingMessageKind.Queued);
+		if (!next) return;
 
 		const turnId = `turn-${next.id}`;
 		const run = this.#beginRun(turnId);
@@ -454,10 +484,9 @@ export class ChatDriver {
 
 		run?.abort.abort();
 		this.#run = undefined;
-		this.#clearPendingSteering();
+		this.#takeBackSteering();
 
-		const state = this.#host.store.get(this.#chatChannel) as ChatState | undefined;
-		if (state?.activity !== undefined) {
+		if (this.#chat?.activity !== undefined) {
 			this.#host.dispatchServerAction(this.#chatChannel, { type: ActionType.ChatActivityChanged });
 		}
 
@@ -466,11 +495,9 @@ export class ChatDriver {
 			if (inputPersisted) {
 				this.#recordTurnAnchor?.(turnId);
 			}
-			if (generation !== this.#cancellationGeneration) {
-				return;
+			if (generation === this.#cancellationGeneration) {
+				this.#cancellation = undefined;
 			}
-			this.#cancellation = undefined;
-			this.#consumeNextQueuedMessage();
 		});
 		this.#cancellation = cancellation;
 		void this.#track(cancellation);
@@ -526,14 +553,14 @@ export class ChatDriver {
 		if (!selection) {
 			return;
 		}
-		const state = this.#host.store.get(this.#chatChannel) as ChatState | undefined;
-		if (isDeepStrictEqual(state?.draft?.model, selection)) {
+		const draft = this.#chat?.draft;
+		if (isDeepStrictEqual(draft?.model, selection)) {
 			return;
 		}
 		this.#host.dispatchServerAction(this.#chatChannel, {
 			type: ActionType.ChatDraftChanged,
 			draft: {
-				text: state?.draft?.text ?? "",
+				text: draft?.text ?? "",
 				origin: { kind: MessageKind.User },
 				model: selection,
 			},

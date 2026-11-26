@@ -351,7 +351,7 @@ describe("pi client-action policy", () => {
 		await expectRejected(
 			chat,
 			{ type: ActionType.ChatPendingMessageRemoved, kind: PendingMessageKind.Queued, id: "absent" },
-			/No matching queued message/,
+			/No matching pending message/,
 		);
 		harness.host.dispatchServerAction(chat, {
 			type: ActionType.ChatPendingMessageSet,
@@ -361,8 +361,8 @@ describe("pi client-action policy", () => {
 		});
 		await expectRejected(
 			chat,
-			{ type: ActionType.ChatPendingMessageRemoved, kind: PendingMessageKind.Steering, id: "steering" },
-			/cannot be withdrawn/,
+			{ type: ActionType.ChatPendingMessageRemoved, kind: PendingMessageKind.Queued, id: "steering" },
+			/No matching pending message/,
 		);
 
 		harness.host.dispatchServerAction(chat, {

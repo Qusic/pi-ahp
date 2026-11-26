@@ -158,7 +158,9 @@ class SelectionRecordingBackend implements PiBackend {
 		}
 	}
 
-	async steer(): Promise<void> {}
+	async steer(): Promise<"queued"> {
+		return "queued";
+	}
 	async abort(): Promise<void> {}
 
 	async selectModel(selection: ModelSelection): Promise<void> {

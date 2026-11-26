@@ -67,7 +67,9 @@ class RestartBackend implements PiBackend {
 		}
 	}
 
-	async steer(): Promise<void> {}
+	async steer(): Promise<"queued"> {
+		return "queued";
+	}
 	async abort(): Promise<void> {}
 }
 

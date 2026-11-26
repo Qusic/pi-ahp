@@ -187,7 +187,7 @@ describe("session disposal", () => {
 				});
 				promptSettled = true;
 			},
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => {
 				aborted = true;
 				releasePrompt?.();
@@ -260,7 +260,7 @@ describe("session disposal", () => {
 					promptSettled = true;
 				}
 			},
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => {
 				for (const listener of listeners) listener({ type: "agent_settled" } as AgentSessionEvent);
 				releasePrompt?.();
@@ -328,7 +328,7 @@ describe("session disposal", () => {
 			prompt: async () => {
 				prompts += 1;
 			},
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => {
 				aborting = true;
 				await abort.promise;
@@ -386,7 +386,7 @@ describe("session disposal", () => {
 			prompt: async () => {
 				prompts += 1;
 			},
-			steer: async () => undefined,
+			steer: async () => "queued",
 			abort: async () => undefined,
 		};
 		const fixture = await startDisposalFixture({
@@ -440,7 +440,7 @@ describe("session disposal", () => {
 			finishStart({
 				subscribe: () => () => undefined,
 				prompt: async () => undefined,
-				steer: async () => undefined,
+				steer: async () => "queued",
 				abort: async () => undefined,
 				dispose: () => {
 					backendDisposals += 1;
