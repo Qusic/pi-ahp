@@ -15,10 +15,14 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { ROOT_CHANNEL, sessionUri } from "../src/core/channels.ts";
 import { nextClientId, startHarness } from "./harness.ts";
-import { archiveSessionFixture as fixture, nextArchiveEvent as nextEvent } from "./support/archive-session.ts";
+import {
+	archiveSessionFixture as fixture,
+	nextChatStatus,
+	nextArchiveEvent as nextEvent,
+} from "./support/archive-session.ts";
 import { must } from "./support/assertions.ts";
 
-it("persists ordered archive toggles without disturbing an active chat and restores them after restart", async (t) => {
+it("persists ordered archive toggles without disturbing an active turn and restores them after restart", async (t) => {
 	const f = await fixture(t);
 	const idle = SessionStatus.Idle;
 	const archivedStatus = idle | SessionStatus.IsArchived;
@@ -75,13 +79,12 @@ it("persists ordered archive toggles without disturbing an active chat and resto
 		assert.ok(sender.params.serverSeq > lastSeq);
 		lastSeq = sender.params.serverSeq;
 		assert.deepEqual(observer.params, sender.params);
+		const status = running | (action.isArchived ? SessionStatus.IsArchived : 0);
+		assert.equal(await nextChatStatus(senderEvents), status);
+		assert.equal(await nextChatStatus(observerEvents), status);
 		const update = await nextEvent(rootEvents);
 		assert.ok(update.type === "sessionSummaryChanged");
-		assert.deepEqual(update.params, {
-			channel: ROOT_CHANNEL,
-			session: f.session,
-			changes: { status: running | (action.isArchived ? SessionStatus.IsArchived : 0) },
-		});
+		assert.deepEqual(update.params, { channel: ROOT_CHANNEL, session: f.session, changes: { status } });
 	}
 	assert.deepEqual(checkpoints, [
 		{ phase: "validated", archived: false, status: idle },
@@ -94,7 +97,10 @@ it("persists ordered archive toggles without disturbing an active chat and resto
 		{ phase: "persisted", archived: true, status: idle },
 		{ phase: "committed", archived: true, status: archivedStatus },
 	]);
-	assert.deepEqual(f.initialHost.store.get(f.chat), chatBefore);
+	assert.deepEqual(f.initialHost.store.get(f.chat), {
+		...chatBefore,
+		status: chatBefore.status | SessionStatus.IsArchived,
+	});
 	const listed = await f.client.request("listSessions", { channel: ROOT_CHANNEL });
 	assert.equal(listed.items.length, 1);
 	assert.equal(listed.items[0]?.resource, f.session);
@@ -113,7 +119,7 @@ it("persists ordered archive toggles without disturbing an active chat and resto
 	const chat = await fresh.subscribe(f.chat);
 	const chatSnapshot = must(chat.result.snapshot);
 	assert.equal(chatSnapshot.resource, f.chat);
-	assert.equal((chatSnapshot.state as ChatState).status, SessionStatus.Idle | SessionStatus.IsRead);
+	assert.equal((chatSnapshot.state as ChatState).status, idle | SessionStatus.IsArchived);
 	assert.equal(f.createBackend.mock.callCount(), 0);
 	assert.deepEqual(readFileSync(f.file), f.history);
 	assert.equal(statSync(f.file).mtime.toISOString(), f.timestamp.toISOString());
@@ -208,6 +214,8 @@ it("rejects a failed overwrite without success effects and retains the rejection
 	assert.ok(initialSeen.type === "action");
 	assert.equal(accepted.params.rejectionReason, undefined);
 	assert.deepEqual(initialSeen.params, accepted.params);
+	assert.equal(await nextChatStatus(events), SessionStatus.Idle | SessionStatus.IsArchived);
+	assert.equal(await nextChatStatus(observerEvents), SessionStatus.Idle | SessionStatus.IsArchived);
 	const before = structuredClone(f.initialHost.store.get(f.session));
 	const seqBefore = f.initialHost.serverSeq;
 	const committed = t.mock.fn();
@@ -264,6 +272,7 @@ it("archives and marks a new live session read before Pi has written its JSONL f
 	assert.deepEqual(accepted.params.action, action);
 	assert.deepEqual(accepted.params.origin, { clientId, clientSeq: dispatched.clientSeq });
 	assert.equal(accepted.params.rejectionReason, undefined);
+	assert.equal(await nextChatStatus(events), SessionStatus.Idle | SessionStatus.IsArchived);
 	assert.equal(must(harness.metadata).sessions.get(id, "archive"), true);
 	const read = { type: ActionType.SessionIsReadChanged, isRead: true } as const;
 	client.dispatch(session, read);
@@ -271,6 +280,7 @@ it("archives and marks a new live session read before Pi has written its JSONL f
 	assert.ok(readEcho.type === "action");
 	assert.deepEqual(readEcho.params.action, read);
 	assert.equal(readEcho.params.rejectionReason, undefined);
+	assert.equal(await nextChatStatus(events), SessionStatus.Idle | SessionStatus.IsArchived | SessionStatus.IsRead);
 	assert.equal(must(harness.metadata).sessions.get(id, "read"), true);
 	const flags = SessionStatus.IsArchived | SessionStatus.IsRead;
 	assert.equal((harness.host.store.get(session) as SessionState).status & flags, flags);

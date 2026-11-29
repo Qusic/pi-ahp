@@ -67,6 +67,49 @@ describe("read state after hydration", () => {
 		const list = await fresh.client.request("listSessions", { channel: ROOT_CHANNEL });
 		assert.notEqual(must(list.items.find((item) => item.resource === sessionChannel)).status & SessionStatus.IsRead, 0);
 	});
+
+	it("keeps the session and its chat on the same read and archive state", async (t) => {
+		const fresh = await startHydratedSessionFixture();
+		t.after(() => fresh.close());
+		const sessionChannel = sessionUri(fresh.sessionId);
+		const chat = chatUri(fresh.sessionId);
+		await fresh.client.subscribe(chat);
+		const act = async (...args: Parameters<typeof fresh.client.dispatch>) => {
+			fresh.client.dispatch(...args);
+			await fresh.client.ping();
+		};
+		const flags = SessionStatus.IsRead | SessionStatus.IsArchived;
+		const both = () => [
+			(fresh.host.store.get(sessionChannel) as SessionState).status & flags,
+			(fresh.host.store.get(chat) as ChatState).status & flags,
+		];
+		assert.deepEqual(both(), [0, 0]);
+
+		await act(chat, { type: ActionType.ChatIsReadChanged, isRead: true });
+		assert.deepEqual(both(), [SessionStatus.IsRead, SessionStatus.IsRead]);
+		await act(sessionChannel, { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+		assert.deepEqual(both(), [flags, flags]);
+		await act(chat, { type: ActionType.ChatIsArchivedChanged, isArchived: false });
+		assert.deepEqual(both(), [SessionStatus.IsRead, SessionStatus.IsRead]);
+
+		// The chat read while its turn ran still turns unread with the session when the turn ends.
+		fresh.host.dispatchServerAction(chat, {
+			type: ActionType.ChatTurnStarted,
+			turnId: "t-read-meanwhile",
+			startedAt: new Date().toISOString(),
+			message: { text: "hi", origin: { kind: MessageKind.User } },
+		});
+		await act(chat, { type: ActionType.ChatIsReadChanged, isRead: true });
+		fresh.host.dispatchServerAction(chat, {
+			type: ActionType.ChatTurnComplete,
+			turnId: "t-read-meanwhile",
+			duration: 0,
+		});
+		await fresh.client.ping();
+		assert.deepEqual(both(), [0, 0]);
+		assert.equal(fresh.metadata.sessions.get(fresh.sessionId, "read"), false);
+		assert.equal(fresh.metadata.sessions.get(fresh.sessionId, "archive"), false);
+	});
 });
 
 describe("disposing a hydrated session", () => {

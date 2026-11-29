@@ -102,10 +102,6 @@ function unsupportedClientActionReason(action: StateAction): string | undefined 
 		case ActionType.SessionMcpServerStopRequested:
 		case ActionType.SessionMcpServerBackgroundRequested:
 			return "This host does not support MCP servers";
-		case ActionType.ChatIsReadChanged:
-			return "This host supports read state only at the session level";
-		case ActionType.ChatIsArchivedChanged:
-			return "This host supports archive state only at the session level";
 		case ActionType.SessionConfigChanged:
 			return "This session has no mutable configuration";
 		case ActionType.ChatConfigChanged:
@@ -130,15 +126,25 @@ interface SessionMetadataFlag {
 	readonly value: boolean;
 }
 
-function sessionMetadataFlag(action: StateAction): SessionMetadataFlag | undefined {
+/** A read or archive change to a session or its one chat, which share the session's flags. */
+function metadataFlag(action: StateAction): SessionMetadataFlag | undefined {
 	switch (action.type) {
 		case ActionType.SessionIsArchivedChanged:
+		case ActionType.ChatIsArchivedChanged:
 			return { key: "archive", value: action.isArchived };
 		case ActionType.SessionIsReadChanged:
+		case ActionType.ChatIsReadChanged:
 			return { key: "read", value: action.isRead };
 		default:
 			return undefined;
 	}
+}
+
+function metadataFlagAction({ key, value }: SessionMetadataFlag, on: "session" | "chat"): StateAction {
+	const chat = on === "chat";
+	return key === "read"
+		? { type: chat ? ActionType.ChatIsReadChanged : ActionType.SessionIsReadChanged, isRead: value }
+		: { type: chat ? ActionType.ChatIsArchivedChanged : ActionType.SessionIsArchivedChanged, isArchived: value };
 }
 
 export interface CreateSessionRequest {
@@ -214,6 +220,7 @@ export class SessionRegistry {
 		// Client actions are routed to whichever channel owns them; the host
 		// core stays agnostic of chats and backends.
 		this.#host.onActionCommitted((channel, action) => {
+			this.#keepFlagsInStep(channel, action);
 			const owner = this.#byChat.get(channel);
 			if (owner) {
 				if (action.type === ActionType.ChatTurnStarted) {
@@ -246,9 +253,9 @@ export class SessionRegistry {
 		this.#host.serve({ chatTruncationRouter: this.routeTruncationAction });
 		this.#host.addClientActionValidator((channel, action) => this.#validateClientAction(channel, action));
 		this.#host.addClientActionEffect((channel, action) => {
-			const flag = sessionMetadataFlag(action);
+			const flag = metadataFlag(action);
 			if (!flag) return;
-			const id = sessionIdFromUri(channel);
+			const id = sessionIdFromUri(channel) ?? this.#byChat.get(channel)?.sessionId;
 			if (id) this.#options.metadata.sessions.set(id, flag.key, flag.value);
 		});
 	}
@@ -287,7 +294,7 @@ export class SessionRegistry {
 
 	/** Session read/archive can be persisted without hydrating cold history. */
 	readonly routeMetadataAction: SessionMetadataActionRouter = (channel, action, apply) => {
-		const flag = sessionMetadataFlag(action);
+		const flag = metadataFlag(action);
 		if (!flag) return false;
 		const id = sessionIdFromUri(channel);
 		if (!id) return false;
@@ -682,6 +689,10 @@ export class SessionRegistry {
 			case ActionType.SessionIsReadChanged:
 				if (typeof action.isRead !== "boolean") return "The read flag must be a boolean";
 				return sessionIdFromUri(channel) ? undefined : "This session is unavailable";
+			case ActionType.ChatIsArchivedChanged:
+				return typeof action.isArchived === "boolean" ? undefined : "The archive flag must be a boolean";
+			case ActionType.ChatIsReadChanged:
+				return typeof action.isRead === "boolean" ? undefined : "The read flag must be a boolean";
 			case ActionType.ChatTurnStarted: {
 				if (typeof action.turnId !== "string" || typeof action.startedAt !== "string") {
 					return "A turn requires string turnId and startedAt fields";
@@ -969,6 +980,23 @@ export class SessionRegistry {
 				this.#options.log?.(`turn result listener failed for ${session.uri}: ${String(error)}`);
 			}
 		}
+	}
+
+	/**
+	 * pi has one chat per session, so a read or archive change to either is
+	 * carried over to the other; whatever started it persisted the flag.
+	 */
+	#keepFlagsInStep(channel: URI, action: StateAction): void {
+		const flag = metadataFlag(action);
+		if (!flag) return;
+		const owner = this.#byChat.get(channel);
+		const session = owner ?? this.#sessions.get(channel);
+		if (!session) return;
+		const other = owner ? session.uri : session.chatChannel;
+		const state = this.#host.store.get(other) as { readonly status: SessionStatus } | undefined;
+		const bit = flag.key === "read" ? SessionStatus.IsRead : SessionStatus.IsArchived;
+		if (!state || Boolean(state.status & bit) === flag.value) return;
+		this.#host.dispatchServerAction(other, metadataFlagAction(flag, owner ? "session" : "chat"));
 	}
 
 	#markSessionUnreadAfterTurn(session: LiveSession): void {

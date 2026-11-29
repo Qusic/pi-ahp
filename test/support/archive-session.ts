@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { SUPPORTED_PROTOCOL_VERSIONS } from "@microsoft/agent-host-protocol";
+import { ActionType, SUPPORTED_PROTOCOL_VERSIONS } from "@microsoft/agent-host-protocol";
 import type { Subscription, SubscriptionEvent } from "@microsoft/agent-host-protocol/client";
 import { chatUri, ROOT_CHANNEL, sessionUri } from "../../src/core/channels.ts";
 import type { SessionFileDeletionResult } from "../../src/pi/session-registry.ts";
@@ -33,6 +33,13 @@ export async function nextArchiveEvent(subscription: Subscription): Promise<Subs
 	const result = await withArchiveTimeout(subscription.next(), "an archive event");
 	assert.equal(result.done, false, "subscription must remain open");
 	return result.value;
+}
+
+/** The status of a loaded session's chat, once it carries the session's new read or archive flag. */
+export async function nextChatStatus(subscription: Subscription): Promise<number | undefined> {
+	const event = await nextArchiveEvent(subscription);
+	assert.ok(event.type === "action" && event.params.action.type === ActionType.SessionChatUpdated);
+	return event.params.action.changes.status;
 }
 
 export async function archiveSessionFixture(

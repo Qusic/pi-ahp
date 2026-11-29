@@ -165,7 +165,7 @@ it("wires product services through createPiHost", async (t) => {
 	}
 });
 
-it("restores persisted archive in cold and live summaries without archiving the chat or touching Pi history", async (t) => {
+it("restores persisted archive in cold and live summaries, and on the chat, without touching Pi history", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-archive-read-"));
 	let built: Awaited<ReturnType<typeof createPiHost>> | undefined;
 	let server: RunningServer | undefined;
@@ -230,9 +230,9 @@ it("restores persisted archive in cold and live summaries without archiving the 
 	const subscribed = await client.subscribe(session);
 	const state = must(subscribed.result.snapshot).state as SessionState;
 	assert.equal(state.status, archivedStatus);
-	assert.equal(state.chats[0]?.status, SessionStatus.Idle | SessionStatus.IsRead);
+	assert.equal(state.chats[0]?.status, archivedStatus);
 	const chatState = must((await client.subscribe(chat)).result.snapshot).state as ChatState;
-	assert.equal(chatState.status, SessionStatus.Idle | SessionStatus.IsRead);
+	assert.equal(chatState.status, archivedStatus);
 	const live = await client.request("listSessions", { channel: ROOT_CHANNEL });
 	assert.equal(live.items.length, 1);
 	assert.equal(live.items[0]?.status, archivedStatus);

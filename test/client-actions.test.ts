@@ -214,12 +214,6 @@ describe("pi client-action policy", () => {
 				{ type: ActionType.SessionMcpServerStopRequested, id: "mcp" },
 				{ type: ActionType.SessionMcpServerBackgroundRequested, id: "mcp" },
 			]),
-			...rejected(chat, /read state only at the session level/, [
-				{ type: ActionType.ChatIsReadChanged, isRead: false },
-			]),
-			...rejected(chat, /archive state only at the session level/, [
-				{ type: ActionType.ChatIsArchivedChanged, isArchived: true },
-			]),
 			...rejected(session, /no mutable configuration/, [
 				{ type: ActionType.SessionConfigChanged, config: { probe: true } },
 			]),
@@ -265,6 +259,16 @@ describe("pi client-action policy", () => {
 				channel: session,
 				action: { type: ActionType.SessionIsArchivedChanged, isArchived: "yes" } as never,
 				reason: /archive flag must be a boolean/,
+			},
+			{
+				channel: chat,
+				action: { type: ActionType.ChatIsArchivedChanged, isArchived: "yes" } as never,
+				reason: /archive flag must be a boolean/,
+			},
+			{
+				channel: chat,
+				action: { type: ActionType.ChatIsReadChanged, isRead: "yes" } as never,
+				reason: /read flag must be a boolean/,
 			},
 			{
 				channel: chat,

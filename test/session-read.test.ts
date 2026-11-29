@@ -11,10 +11,14 @@ import {
 	SessionStatus,
 } from "@microsoft/agent-host-protocol";
 import { ROOT_CHANNEL } from "../src/core/channels.ts";
-import { archiveSessionFixture as fixture, nextArchiveEvent as nextEvent } from "./support/archive-session.ts";
+import {
+	archiveSessionFixture as fixture,
+	nextChatStatus,
+	nextArchiveEvent as nextEvent,
+} from "./support/archive-session.ts";
 import { must } from "./support/assertions.ts";
 
-it("persists manual read toggles on a live session without changing archive or the chat", async (t) => {
+it("persists manual read toggles on a live session and its chat without changing archive", async (t) => {
 	const f = await fixture(t);
 	const roots = f.client.attachSubscription(ROOT_CHANNEL);
 	f.client.dispatch(f.session, { type: ActionType.SessionIsArchivedChanged, isArchived: true });
@@ -32,17 +36,18 @@ it("persists manual read toggles on a live session without changing archive or t
 		assert.deepEqual(echo.params.action, action);
 		assert.deepEqual(echo.params.origin, { clientId: f.clientId, clientSeq: sent.clientSeq });
 		assert.equal(echo.params.rejectionReason, undefined);
+		const status = SessionStatus.Idle | SessionStatus.IsArchived | (read ? SessionStatus.IsRead : 0);
+		assert.equal(await nextChatStatus(sessionEvents), status);
 		const update = await nextEvent(roots);
 		assert.ok(update.type === "sessionSummaryChanged");
-		assert.deepEqual(update.params, {
-			channel: ROOT_CHANNEL,
-			session: f.session,
-			changes: { status: SessionStatus.Idle | SessionStatus.IsArchived | (read ? SessionStatus.IsRead : 0) },
-		});
+		assert.deepEqual(update.params, { channel: ROOT_CHANNEL, session: f.session, changes: { status } });
 		assert.equal(f.metadata.sessions.get(f.id, "read"), read);
 		assert.equal(f.metadata.sessions.get(f.id, "archive"), true);
 	}
-	assert.deepEqual(f.initialHost.store.get(f.chat), chatBefore);
+	assert.deepEqual(f.initialHost.store.get(f.chat), {
+		...chatBefore,
+		status: chatBefore.status | SessionStatus.IsRead,
+	});
 	const fresh = await f.restart();
 	const page = await fresh.request("listSessions", { channel: ROOT_CHANNEL });
 	assert.equal(must(page.items[0]).status, SessionStatus.Idle | SessionStatus.IsRead | SessionStatus.IsArchived);

@@ -145,13 +145,11 @@ export class SessionHydrator implements ChannelHydrator {
 			return;
 		}
 
-		// Chat read state is independent of the persisted session flag; starting a
-		// turn still clears the chat bit without changing the session's read state.
-		const chatStatus =
-			(lastTurn?.state === TurnState.Error ? SessionStatus.Error : SessionStatus.Idle) | SessionStatus.IsRead;
 		// Load session flags before registering either channel so I/O failure cannot leave a partial pair.
-		const read = this.#options.metadata.sessions.get(sessionId, "read");
-		const archived = this.#options.metadata.sessions.get(sessionId, "archive");
+		// The session's one chat carries the same flags.
+		const flags =
+			(this.#options.metadata.sessions.get(sessionId, "read") ? SessionStatus.IsRead : 0) |
+			(this.#options.metadata.sessions.get(sessionId, "archive") ? SessionStatus.IsArchived : 0);
 
 		// Which model this conversation was last using. The agent starts only on
 		// the first new turn, so without seeding it here the client's model
@@ -177,7 +175,7 @@ export class SessionHydrator implements ChannelHydrator {
 		const chatState: ChatState = {
 			resource: chat,
 			title,
-			status: chatStatus,
+			status: (lastTurn?.state === TurnState.Error ? SessionStatus.Error : SessionStatus.Idle) | flags,
 			modifiedAt,
 			turns,
 			...(turnsNextCursor ? { turnsNextCursor } : {}),
@@ -188,7 +186,7 @@ export class SessionHydrator implements ChannelHydrator {
 		const sessionState: SessionState = {
 			provider: PI_PROVIDER,
 			title,
-			status: SessionStatus.Idle | (read ? SessionStatus.IsRead : 0) | (archived ? SessionStatus.IsArchived : 0),
+			status: SessionStatus.Idle | flags,
 			// The transcript is genuinely available, so the session is ready. It
 			// simply has no agent attached until someone starts a turn.
 			lifecycle: SessionLifecycle.Ready,
