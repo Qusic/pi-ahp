@@ -27,6 +27,7 @@ import {
 	isClientDispatchable,
 	JsonRpcErrorCodes,
 	type ListSessionsResult,
+	PathStyle,
 	type ReconnectParams,
 	type ReconnectResult,
 	ReconnectResultType,
@@ -642,6 +643,8 @@ export class AhpHost {
 			serverSeq: this.#sequencer.current,
 			...(this.#options.serverInfo ? { serverInfo: this.#options.serverInfo } : {}),
 			...(this.#capabilities.webhooks ? { _meta: { [WEBHOOK_CAPABILITY]: WEBHOOK_CAPABILITY_VERSION } } : {}),
+			// Every path this host handles is native to the machine it runs on.
+			environment: { pathStyle: process.platform === "win32" ? PathStyle.Windows : PathStyle.Posix },
 			...(this.#options.defaultDirectory ? { defaultDirectory: this.#options.defaultDirectory } : {}),
 			...(this.#options.completionTriggerCharacters
 				? { completionTriggerCharacters: [...this.#options.completionTriggerCharacters] }

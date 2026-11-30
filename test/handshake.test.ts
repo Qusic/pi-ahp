@@ -13,6 +13,7 @@ import {
 	AhpErrorCodes,
 	JsonRpcErrorCodes,
 	negotiateProtocolVersion,
+	PathStyle,
 	SUPPORTED_PROTOCOL_VERSIONS,
 } from "@microsoft/agent-host-protocol";
 import WebSocket from "ws";
@@ -43,6 +44,20 @@ describe("handshake", () => {
 		assert.equal(result.protocolVersion, negotiateProtocolVersion(SUPPORTED_PROTOCOL_VERSIONS));
 		assert.equal(typeof result.serverSeq, "number");
 		assert.equal(result.serverInfo?.name, "pi-ahp");
+	});
+
+	it("describes its paths as native to the platform it runs on", async () => {
+		// Without a path style, a client keeps paths as URIs and turns off what
+		// needs native path parsing.
+		const client = await harness.connect();
+		const result = await client.initialize({
+			clientId: nextClientId(),
+			protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+		});
+
+		assert.deepEqual(result.environment, {
+			pathStyle: process.platform === "win32" ? PathStyle.Windows : PathStyle.Posix,
+		});
 	});
 
 	it("does not advertise deferred host capabilities", async () => {
