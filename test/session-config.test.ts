@@ -11,6 +11,8 @@ import {
 	ActionType,
 	type ChatState,
 	JsonRpcErrorCodes,
+	type Message,
+	MessageAttachmentKind,
 	MessageKind,
 	type ModelSelection,
 	SessionLifecycle,
@@ -288,5 +290,28 @@ describe("model selection", () => {
 		);
 
 		assert.deepEqual(backend.calls.slice(before), [{ prompt: "again" }]);
+	});
+
+	it("switches the draft's model with a message, leaving the rest of the draft", async () => {
+		// A client starts its next message from the draft: left on the old model,
+		// it would switch back after every message.
+		const composing: Message = {
+			text: "next one",
+			origin: { kind: MessageKind.User },
+			attachments: [{ type: MessageAttachmentKind.Simple, label: "context", modelRepresentation: "context" }],
+		};
+		client.dispatch(chat, { type: ActionType.ChatDraftChanged, draft: composing });
+		const switched = { id: "switched-model", config: { [THINKING_CONFIG_KEY]: "low" } };
+		client.dispatch(chat, {
+			type: ActionType.ChatTurnStarted,
+			turnId: "t-switch",
+			startedAt: new Date().toISOString(),
+			message: { text: "switch", origin: { kind: MessageKind.User }, model: switched },
+		});
+		await eventually("the turn to finish", () =>
+			(host.store.get(chat) as ChatState).turns.some((turn) => turn.id === "t-switch"),
+		);
+
+		assert.deepEqual((host.store.get(chat) as ChatState).draft, { ...composing, model: switched });
 	});
 });

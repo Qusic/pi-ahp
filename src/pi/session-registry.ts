@@ -634,11 +634,8 @@ export class SessionRegistry {
 				...(this.#options.log ? { log: this.#options.log } : {}),
 			});
 			this.#host.dispatchServerAction(session.uri, { type: ActionType.SessionReady });
-			// Tell the client which model and reasoning effort are actually in
-			// effect. There is no protocol field for a "default model", but a
-			// client initialises its input from `ChatState.draft`, so seeding the
-			// draft's selection is how a host answers that question.
-			session.driver.publishDefaultSelection();
+			// What pi runs on can differ from the selection seeded before it started.
+			session.driver.publishSelection();
 		} catch (error) {
 			if (this.#sessions.get(session.uri) !== session) return;
 			const message = error instanceof Error ? error.message : String(error);

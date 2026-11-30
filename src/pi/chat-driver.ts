@@ -332,6 +332,8 @@ export class ChatDriver {
 					} catch (error) {
 						this.#log?.(`selectModel failed: ${String(error)}`);
 					}
+					// Clients start the next message from the draft, so it follows this choice.
+					this.publishSelection();
 				}
 				if (this.#quiescence) await this.#quiescence.wait;
 				if (this.#run !== run || this.#quiesced || run.abort.signal.aborted) return;
@@ -540,15 +542,14 @@ export class ChatDriver {
 	}
 
 	/**
-	 * Publishes the model a new message would use as the chat's draft.
+	 * Puts the model a new message would use into the chat's draft.
 	 *
-	 * There is no protocol field for "the default model", but a client is told
-	 * to initialise its input from {@link ChatState.draft}. Seeding the draft's
-	 * model selection is therefore how a host says which model and reasoning
-	 * effort are actually in effect — without it the client has to guess, and
-	 * will guess wrong.
+	 * There is no protocol field for "the default model", but clients initialise
+	 * their input from {@link ChatState.draft}, so its selection is how a host
+	 * says which model and reasoning effort are in effect. Only the selection is
+	 * the host's; the rest of the draft is left as it is.
 	 */
-	publishDefaultSelection(): void {
+	publishSelection(): void {
 		const selection = this.#backend.currentSelection?.();
 		if (!selection) {
 			return;
@@ -559,11 +560,7 @@ export class ChatDriver {
 		}
 		this.#host.dispatchServerAction(this.#chatChannel, {
 			type: ActionType.ChatDraftChanged,
-			draft: {
-				text: draft?.text ?? "",
-				origin: { kind: MessageKind.User },
-				model: selection,
-			},
+			draft: { text: "", origin: { kind: MessageKind.User }, ...draft, model: selection },
 		});
 	}
 }
