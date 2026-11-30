@@ -13,6 +13,8 @@ import {
 	JsonRpcErrorCodes,
 	MessageKind,
 	type ModelSelection,
+	SessionLifecycle,
+	type SessionState,
 	SUPPORTED_PROTOCOL_VERSIONS,
 } from "@microsoft/agent-host-protocol";
 import { AhpClient } from "@microsoft/agent-host-protocol/client";
@@ -213,8 +215,8 @@ describe("model selection", () => {
 		await client.request("createSession", { channel: sessionUri(id) });
 		await client.subscribe(chat);
 		await eventually(
-			"the backend model to reach the chat draft",
-			() => (host.store.get(chat) as ChatState).draft?.model?.id === "default-model",
+			"the agent to start",
+			() => (host.store.get(sessionUri(id)) as SessionState).lifecycle === SessionLifecycle.Ready,
 		);
 	});
 
@@ -239,7 +241,7 @@ describe("model selection", () => {
 		registry.create({ channel: sessionUri(id) });
 
 		const state = host2.store.get(chatUri(id)) as ChatState;
-		assert.equal(state.draft?.model?.id, "seeded-model");
+		assert.deepEqual(state.draft?.model, { id: "seeded-model", config: { [THINKING_CONFIG_KEY]: "medium" } });
 	});
 
 	it("publishes the model and config actually in effect as the chat draft", () => {
@@ -247,8 +249,7 @@ describe("model selection", () => {
 		// initialises its input from `draft`, so this is how a host answers. The
 		// backend must also correct a stale config for the same model id.
 		const state = host.store.get(chat) as ChatState;
-		assert.equal(state.draft?.model?.id, "default-model");
-		assert.equal(state.draft?.model?.config?.[THINKING_CONFIG_KEY], "medium");
+		assert.deepEqual(state.draft?.model, { id: "default-model", config: { [THINKING_CONFIG_KEY]: "medium" } });
 	});
 
 	it("applies the model a client picked, before the prompt runs", async () => {

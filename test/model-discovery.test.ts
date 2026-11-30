@@ -68,12 +68,12 @@ it("advertises extension models and uses pi's configured default", async () => {
 			sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 			metadata,
 			deleteFile: () => ({ ok: true }),
+			// No `currentSelection`: the draft can only get pi's default from the seed.
 			createBackend: () => ({
 				subscribe: () => () => {},
 				prompt: async () => {},
 				steer: async () => "queued",
 				abort: async () => {},
-				currentSelection: () => selection,
 			}),
 		});
 		const rootState = host.store.get("ahp-root://") as RootState;
