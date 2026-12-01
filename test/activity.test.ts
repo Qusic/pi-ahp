@@ -18,14 +18,17 @@ import { assertValid } from "./support/schema.ts";
 const event = (value: object): AgentSessionEvent => value as unknown as AgentSessionEvent;
 
 describe("activity descriptions", () => {
-	it("names the file a read touches", () => {
+	it("shows a path under the workspace relative to it, any other as given", (t) => {
+		t.mock.property(process, "platform", "linux");
+		// An absolute path is mostly noise the user already knows.
 		assert.equal(describeToolCall("read", { path: "/ws/src/main.ts" }, "/ws"), "Reading src/main.ts");
+		assert.equal(describeToolCall("edit", { path: "/elsewhere/b.ts" }, "/ws"), "Editing /elsewhere/b.ts");
+		assert.equal(describeToolCall("ls", { path: "/ws" }, "/ws"), "Listing /ws");
 	});
 
-	it("renders paths relative to the workspace", () => {
-		// An absolute path is mostly noise the user already knows.
-		assert.equal(describeToolCall("edit", { path: "/ws/a/b.ts" }, "/ws"), "Editing a/b.ts");
-		assert.equal(describeToolCall("edit", { path: "/elsewhere/b.ts" }, "/ws"), "Editing /elsewhere/b.ts");
+	it("follows the host's path rules", (t) => {
+		t.mock.property(process, "platform", "win32");
+		assert.equal(describeToolCall("edit", { path: "C:/Users/me/ws/a.ts" }, "c:\\Users\\me\\ws"), "Editing a.ts");
 	});
 
 	it("shows the command a bash call runs", () => {

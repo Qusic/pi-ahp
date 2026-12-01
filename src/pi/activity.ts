@@ -10,6 +10,8 @@
  * verbatim, so they should read like something a person would say.
  */
 
+import { relativePathWithin } from "../core/paths.ts";
+
 /** Longest a rendered command or path may be before it is shortened. */
 const MAX_LENGTH = 60;
 
@@ -34,9 +36,7 @@ function displayPath(value: unknown, workingDirectory?: string): string | undefi
 	if (typeof value !== "string" || value.length === 0) {
 		return undefined;
 	}
-	const relative =
-		workingDirectory && value.startsWith(`${workingDirectory}/`) ? value.slice(workingDirectory.length + 1) : value;
-	return shorten(relative);
+	return shorten((workingDirectory && relativePathWithin(workingDirectory, value)) || value);
 }
 
 /**
