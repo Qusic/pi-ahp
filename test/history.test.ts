@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	ResponsePartKind,
@@ -24,15 +25,26 @@ function user(manager: SessionManager, text: string): string {
 
 function assistant(
 	manager: SessionManager,
-	text: string,
+	content: string | AssistantMessage["content"],
 	stopReason: "stop" | "error" | "aborted" | "toolUse" = "stop",
 	errorMessage?: string,
 ): string {
 	return manager.appendMessage({
 		role: "assistant",
-		content: [{ type: "text", text }],
+		content: typeof content === "string" ? [{ type: "text", text: content }] : content,
 		stopReason,
 		...(errorMessage ? { errorMessage } : {}),
+		timestamp: 0,
+	} as never);
+}
+
+function toolResult(manager: SessionManager, toolCallId: string, toolName: string, text: string): string {
+	return manager.appendMessage({
+		role: "toolResult",
+		toolCallId,
+		toolName,
+		content: [{ type: "text", text }],
+		isError: false,
 		timestamp: 0,
 	} as never);
 }
@@ -192,12 +204,7 @@ describe("rebuilding a user-visible branch", () => {
 		assert.equal(pending.anchors.get(must(pending.turns[0]).id), undefined);
 		assert.equal(pending.anchors.get(CLEAR_ALL_ANCHOR), opened);
 
-		manager.appendMessage({
-			role: "assistant",
-			content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a" } }],
-			stopReason: "aborted",
-			timestamp: 0,
-		} as never);
+		assistant(manager, [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a" } }], "aborted");
 		const turn = must(rebuildHistoryFromSession(manager).turns[0]);
 		assert.equal(turn.state, TurnState.Cancelled);
 		const part = must(turn.responseParts.find((candidate) => candidate.kind === ResponsePartKind.ToolCall));
@@ -211,22 +218,12 @@ describe("rebuilding a user-visible branch", () => {
 	it("describes tool calls from the session's working directory, in older pages too", () => {
 		const manager = session();
 		user(manager, "read the notes");
-		manager.appendMessage({
-			role: "assistant",
-			content: [
-				{ type: "toolCall", id: "call-1", name: "read", arguments: { path: `${manager.getCwd()}/src/notes.txt` } },
-			],
-			stopReason: "toolUse",
-			timestamp: 0,
-		} as never);
-		manager.appendMessage({
-			role: "toolResult",
-			toolCallId: "call-1",
-			toolName: "read",
-			content: [{ type: "text", text: "notes" }],
-			isError: false,
-			timestamp: 0,
-		} as never);
+		assistant(
+			manager,
+			[{ type: "toolCall", id: "call-1", name: "read", arguments: { path: `${manager.getCwd()}/src/notes.txt` } }],
+			"toolUse",
+		);
+		toolResult(manager, "call-1", "read", "notes");
 		user(manager, "thanks");
 
 		const { turns } = rebuildHistoryFromSession(manager);
@@ -259,28 +256,59 @@ describe("rebuilding a user-visible branch", () => {
 
 		user(manager, "ended by a tool");
 		t.mock.timers.tick(1_000);
-		manager.appendMessage({
-			role: "assistant",
-			content: [{ type: "toolCall", id: "call-1", name: "finish", arguments: {} }],
-			stopReason: "toolUse",
-			timestamp: 0,
-		} as never);
+		assistant(manager, [{ type: "toolCall", id: "call-1", name: "finish", arguments: {} }], "toolUse");
 		t.mock.timers.tick(2_000);
 		// A tool can end the run, leaving its result as the turn's last message.
-		manager.appendMessage({
-			role: "toolResult",
-			toolCallId: "call-1",
-			toolName: "finish",
-			content: [{ type: "text", text: "done" }],
-			isError: false,
-			timestamp: 0,
-		} as never);
+		toolResult(manager, "call-1", "finish", "done");
 
 		user(manager, "never answered");
 
 		assert.deepEqual(
 			rebuildHistoryFromSession(manager).turns.map((turn) => turn.duration),
 			[1_500, 3_000, undefined],
+		);
+	});
+
+	it("keeps consecutive reasoning in one part until an answer or tool call, as it streamed live", () => {
+		const manager = session();
+		const opened = user(manager, "think it through");
+		const failed = assistant(
+			manager,
+			[
+				{ type: "thinking", thinking: "First" },
+				{ type: "thinking", thinking: "Second" },
+			],
+			"error",
+			"temporary failure",
+		);
+		const tooling = assistant(
+			manager,
+			[
+				{ type: "thinking", thinking: "Third" },
+				{ type: "text", text: "Answer" },
+				{ type: "thinking", thinking: "Check" },
+				{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "notes.txt" } },
+			],
+			"toolUse",
+		);
+		toolResult(manager, "call-1", "read", "notes");
+		const answered = assistant(manager, [
+			{ type: "thinking", thinking: "Next" },
+			{ type: "text", text: "Done" },
+		]);
+
+		const turn = must(rebuildHistoryFromSession(manager).turns[0]);
+		const id = (entry: string, index: number): string => `turn-${opened}:${entry}:${index}`;
+		assert.deepEqual(
+			turn.responseParts.map((part) => (part.kind === ResponsePartKind.ToolCall ? part.kind : part)),
+			[
+				{ kind: ResponsePartKind.Reasoning, id: id(failed, 0), content: "First\n\nSecond\n\nThird" },
+				{ kind: ResponsePartKind.Markdown, id: id(tooling, 1), content: "Answer" },
+				{ kind: ResponsePartKind.Reasoning, id: id(tooling, 2), content: "Check" },
+				ResponsePartKind.ToolCall,
+				{ kind: ResponsePartKind.Reasoning, id: id(answered, 0), content: "Next" },
+				{ kind: ResponsePartKind.Markdown, id: id(answered, 1), content: "Done" },
+			],
 		);
 	});
 });

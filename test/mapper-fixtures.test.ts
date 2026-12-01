@@ -125,6 +125,15 @@ function assertReplayInvariants({ fixture, actions, state }: Replayed): void {
 	for (const action of actions) {
 		assertValid("actions", "StateAction", action, `${fixture.name}: non-conforming ${action.type}`);
 	}
+	// AHP needs each reasoning run's final time before its turn ends. A
+	// cancelled turn interrupts its last run, which stays untimed.
+	for (const turn of state.turns.filter((turn) => turn.state !== TurnState.Cancelled)) {
+		for (const part of turn.responseParts) {
+			if (part.kind === ResponsePartKind.Reasoning) {
+				assert.ok(part.duration !== undefined, `${fixture.name}: reasoning ${part.id} ended untimed`);
+			}
+		}
+	}
 	for (const call of toolCalls(state)) {
 		assert.ok(
 			call.status === ToolCallStatus.Completed || call.status === ToolCallStatus.Cancelled,

@@ -97,8 +97,9 @@ function turnShape(turn: Turn): unknown {
 }
 
 /**
- * A turn as a client receives it, but for the ids and timing that live mapping
- * and a rebuild each generate. JSON drops undefined fields, as the wire does.
+ * A turn as a client receives it, but for its ids, which live mapping and a
+ * rebuild each generate, and its timing, which only live mapping measures.
+ * JSON drops undefined fields, as the wire does.
  */
 function withoutIdsOrTiming(turn: Turn): unknown {
 	const responseParts = turn.responseParts.map((part) => {
@@ -108,7 +109,7 @@ function withoutIdsOrTiming(turn: Turn): unknown {
 			case ResponsePartKind.Reasoning:
 				// pi streams "\n\n" after each part of a reasoning summary but stores the
 				// parts joined, so live reasoning can end in blank lines a rebuild never sees.
-				return { ...part, id: undefined, content: part.content.trimEnd() };
+				return { ...part, id: undefined, startedAt: undefined, duration: undefined, content: part.content.trimEnd() };
 			default:
 				return part;
 		}

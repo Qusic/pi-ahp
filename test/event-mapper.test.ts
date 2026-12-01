@@ -3,7 +3,7 @@
  *
  * These tests feed minimal synthetic pi event sequences through the mapper and
  * reduce the result with the protocol's own `chatReducer`, so they assert the
- * resulting client state without a socket, model, or clock. Recorded streams
+ * resulting client state without a socket, model, or real clock. Recorded streams
  * are covered separately by `mapper-fixtures.test.ts`.
  */
 
@@ -133,6 +133,15 @@ const pi = {
 		}),
 };
 
+/** The chat state a client reaches by applying `actions` in order. */
+function reduce(actions: readonly StateAction[]): ChatState {
+	let state = initialChatState(CHAT_URI, "Test chat");
+	for (const action of actions) {
+		state = chatReducer(state, action as never);
+	}
+	return state;
+}
+
 /** Runs a turn end-to-end and returns both the actions and the reduced state. */
 function runTurn(events: AgentSessionEvent[], text = "Hello"): { actions: StateAction[]; state: ChatState } {
 	const mapper = new TurnMapper(TURN, 0);
@@ -141,12 +150,7 @@ function runTurn(events: AgentSessionEvent[], text = "Hello"): { actions: StateA
 		actions.push(...mapper.handle(event));
 	}
 	if (events.some((event) => event.type === "agent_settled")) actions.push(...mapper.finish());
-
-	let state = initialChatState(CHAT_URI, "Test chat");
-	for (const action of actions) {
-		state = chatReducer(state, action as never);
-	}
-	return { actions, state };
+	return { actions, state: reduce(actions) };
 }
 
 describe("event mapper — turn boundary", () => {
@@ -369,22 +373,6 @@ describe("event mapper — part identity", () => {
 		assert.equal((part as { content: string }).content, "Hello, world");
 	});
 
-	it("routes thinking into a reasoning part, separate from markdown", () => {
-		const { state } = runTurn([
-			pi.agentStart(),
-			pi.assistantStart(),
-			pi.thinking(0, "let me think"),
-			pi.thinking(0, " harder"),
-			pi.text(1, "the answer"),
-			pi.settled(),
-		]);
-
-		const parts = must(state.turns[0]).responseParts;
-		assert.equal(parts[0]?.kind, ResponsePartKind.Reasoning);
-		assert.equal((parts[0] as { content: string }).content, "let me think harder");
-		assert.equal(parts[1]?.kind, ResponsePartKind.Markdown);
-	});
-
 	it("creates parts in arrival order so interleaving survives", () => {
 		const { state } = runTurn([
 			pi.agentStart(),
@@ -441,6 +429,125 @@ describe("event mapper — part identity", () => {
 		const { state } = runTurn([pi.agentStart(), pi.assistantStart(), pi.text(0, ""), pi.settled()]);
 
 		assert.deepEqual(must(state.turns[0]).responseParts, []);
+	});
+});
+
+describe("event mapper — reasoning runs", () => {
+	/** Runs a turn from time zero; a number in `steps` lets that many milliseconds pass. */
+	function runTimed(
+		clock: { setTime(milliseconds: number): void; tick(milliseconds: number): void },
+		steps: readonly (AgentSessionEvent | number)[],
+		end: "complete" | "cancelled" | "error" = "complete",
+	): ChatState {
+		clock.setTime(0);
+		const mapper = new TurnMapper(TURN, 0);
+		const actions: StateAction[] = [userTurnStarted(TURN, "Hello", "1970-01-01T00:00:00.000Z")];
+		for (const step of steps) {
+			if (typeof step === "number") clock.tick(step);
+			else actions.push(...mapper.handle(step));
+		}
+		actions.push(...mapper.finish(end, end === "error" ? "boom" : undefined));
+		return reduce(actions);
+	}
+
+	it("times each reasoning run until an answer or tool call begins", (t) => {
+		t.mock.timers.enable({ apis: ["Date"] });
+		const state = runTimed(t.mock.timers, [
+			pi.agentStart(),
+			pi.assistantStart(),
+			pi.thinking(0, "Plan"),
+			1_000,
+			pi.thinking(0, " more"),
+			500,
+			pi.text(1, "Answer"),
+			2_000,
+			pi.thinking(2, "Check"),
+			250,
+			pi.toolStart(3, "call-1", "read"),
+			pi.toolEnd(3, "call-1", "read", { path: "notes.txt" }),
+			pi.assistantEnd(undefined, "toolUse"),
+			event({ type: "tool_execution_start", toolCallId: "call-1", toolName: "read", args: { path: "notes.txt" } }),
+			4_000,
+			pi.execEnd("call-1", "read", "notes"),
+		]);
+
+		assert.deepEqual(
+			must(state.turns[0]).responseParts.map((part) => (part.kind === ResponsePartKind.ToolCall ? part.kind : part)),
+			[
+				{
+					kind: ResponsePartKind.Reasoning,
+					id: `${TURN}:0:0`,
+					content: "Plan more",
+					startedAt: "1970-01-01T00:00:00.000Z",
+					duration: 1_500,
+				},
+				{ kind: ResponsePartKind.Markdown, id: `${TURN}:0:1`, content: "Answer" },
+				{
+					kind: ResponsePartKind.Reasoning,
+					id: `${TURN}:0:2`,
+					content: "Check",
+					startedAt: "1970-01-01T00:00:03.500Z",
+					duration: 250,
+				},
+				ResponsePartKind.ToolCall,
+			],
+		);
+	});
+
+	it("keeps consecutive reasoning in one run, across blocks and a retried attempt", (t) => {
+		t.mock.timers.enable({ apis: ["Date"] });
+		const state = runTimed(t.mock.timers, [
+			pi.agentStart(),
+			pi.assistantStart(),
+			// pi ends each part of an OpenAI reasoning summary with a blank line.
+			pi.thinking(0, "First\n\n"),
+			pi.thinking(1, "Second"),
+			pi.streamError("temporary failure"),
+			event({
+				type: "message_end",
+				message: { role: "assistant", stopReason: "error", errorMessage: "temporary failure" },
+			}),
+			pi.agentEnd(true),
+			event({ type: "auto_retry_start", attempt: 1 }),
+			pi.agentStart(),
+			pi.assistantStart(),
+			pi.thinking(0, "Third"),
+			1_000,
+			pi.text(1, "Answer"),
+			pi.assistantEnd(),
+			event({ type: "auto_retry_end", success: true }),
+			pi.agentEnd(),
+			pi.settled(),
+		]);
+
+		assert.deepEqual(must(state.turns[0]).responseParts, [
+			{
+				kind: ResponsePartKind.Reasoning,
+				id: `${TURN}:0:0`,
+				content: "First\n\nSecond\n\nThird",
+				startedAt: "1970-01-01T00:00:00.000Z",
+				duration: 1_000,
+			},
+			{ kind: ResponsePartKind.Markdown, id: `${TURN}:1:1`, content: "Answer" },
+		]);
+	});
+
+	it("times the run a turn ends in before the turn ends, unless the turn is cancelled", (t) => {
+		t.mock.timers.enable({ apis: ["Date"] });
+		const thinking = [pi.agentStart(), pi.assistantStart(), pi.thinking(0, "Plan"), 700];
+		const steered = runTimed(t.mock.timers, [
+			...thinking,
+			event({ type: "message_start", message: { role: "user", content: "Change of plan." } }),
+		]);
+		const ended = (["complete", "error", "cancelled"] as const).map((end) => runTimed(t.mock.timers, thinking, end));
+
+		assert.deepEqual(
+			[steered, ...ended].map((state) => {
+				const part = must(state.turns[0]).responseParts[0];
+				return part?.kind === ResponsePartKind.Reasoning ? part.duration : part;
+			}),
+			[700, 700, 700, undefined],
+		);
 	});
 });
 

@@ -21,6 +21,7 @@ import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-age
 import {
 	type Message,
 	MessageKind,
+	type ReasoningResponsePart,
 	type ResponsePart,
 	ResponsePartKind,
 	ToolCallCancellationReason,
@@ -32,6 +33,7 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { describeFinishedToolCall, describeToolCall, toolInputFor } from "./activity.ts";
 import { COMPACTION_NOTICE, compactionNotification } from "./compaction-notice.ts";
+import { reasoningSeparator } from "./reasoning.ts";
 import { toolCallResult } from "./tool-result.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
@@ -122,6 +124,8 @@ interface PendingTurn {
 	anchor: string | undefined;
 	/** When pi stored the agent's last message in this turn, an assistant reply or a tool result. */
 	endedAt: string | undefined;
+	/** Reasoning no answer or tool call has followed yet; it can span blocks and messages, as it did live. */
+	reasoning: ReasoningResponsePart | undefined;
 }
 
 export interface RebuildOptions {
@@ -212,6 +216,7 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 			result: { state: TurnState.Complete },
 			anchor: undefined,
 			endedAt: undefined,
+			reasoning: undefined,
 		};
 		current = turn;
 		return turn;
@@ -271,18 +276,25 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 				let index = 0;
 				for (const block of blocksOf(message)) {
 					if (block.type === "text" && block.text) {
+						turn.reasoning = undefined;
 						turn.parts.push({
 							kind: ResponsePartKind.Markdown,
 							id: `${turn.id}:${entry.id}:${index}`,
 							content: block.text,
 						});
 					} else if (block.type === "thinking" && block.thinking) {
-						turn.parts.push({
-							kind: ResponsePartKind.Reasoning,
-							id: `${turn.id}:${entry.id}:${index}`,
-							content: block.thinking,
-						});
+						if (turn.reasoning) {
+							turn.reasoning.content += reasoningSeparator(turn.reasoning.content) + block.thinking;
+						} else {
+							turn.reasoning = {
+								kind: ResponsePartKind.Reasoning,
+								id: `${turn.id}:${entry.id}:${index}`,
+								content: block.thinking,
+							};
+							turn.parts.push(turn.reasoning);
+						}
 					} else if (block.type === "toolCall" && block.id) {
+						turn.reasoning = undefined;
 						const toolName = block.name ?? "tool";
 						const toolInput = toolInputFor(toolName, block.arguments);
 						toolCallParts.set(block.id, {

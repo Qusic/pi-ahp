@@ -46,6 +46,7 @@ import {
 	toolInputFor,
 } from "./activity.ts";
 import { compactionNotification } from "./compaction-notice.ts";
+import { reasoningSeparator } from "./reasoning.ts";
 import { toolCallResult, toolResultContent } from "./tool-result.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
@@ -55,11 +56,11 @@ type TurnResult =
 	| { readonly outcome: "complete" | "cancelled" }
 	| { readonly outcome: "error"; readonly message: string | undefined };
 
-interface OpenPart {
+/** Reasoning under way, which AHP times from its first text until an answer or tool call begins. */
+interface ReasoningRun {
 	readonly partId: string;
-	readonly kind: ResponsePartKind.Markdown | ResponsePartKind.Reasoning;
-	/** Whether `chat/responsePart` has been emitted for it yet. */
-	created: boolean;
+	readonly startedAt: number;
+	text: string;
 }
 
 /** Minimal shape of pi's streaming deltas; pi types these per provider. */
@@ -131,8 +132,10 @@ export class TurnMapper {
 	#messageOrdinal = -1;
 	/** Nothing has streamed yet, so a user message is the run's own prompt. */
 	#awaitingPrompt = true;
-	/** Open parts of the *current* assistant message, keyed by contentIndex. */
-	#parts = new Map<number, OpenPart>();
+	/** Part ids of the *current* assistant message's text and reasoning blocks, keyed by contentIndex. */
+	#parts = new Map<number, string>();
+	/** Reasoning still running in this turn; it can span blocks and messages. */
+	#reasoning: ReasoningRun | undefined;
 	/** contentIndex → toolCallId, for correlating streaming deltas. */
 	#toolCallsByIndex = new Map<number, string>();
 	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
@@ -286,7 +289,7 @@ export class TurnMapper {
 		}
 
 		const steering = this.#options.takeSteering?.();
-		const completed = this.#terminalAction();
+		const completed = this.#endTurn();
 
 		this.#injectedCount += 1;
 		this.#turnId = `${this.#rootTurnId}#${this.#injectedCount}`;
@@ -299,7 +302,7 @@ export class TurnMapper {
 		this.#attemptErrorMessage = undefined;
 
 		return [
-			completed,
+			...completed,
 			{
 				type: ActionType.ChatTurnStarted,
 				turnId: this.#turnId,
@@ -308,6 +311,16 @@ export class TurnMapper {
 				...(steering ? { queuedMessageId: steering.id } : {}),
 			},
 		];
+	}
+
+	/**
+	 * Ends the current AHP turn, and with it any reasoning still running. Its time
+	 * goes out first, as AHP requires, unless the turn was cancelled: that
+	 * interrupts the run, and AHP leaves those untimed.
+	 */
+	#endTurn(): StateAction[] {
+		const timing = this.#endReasoning();
+		return [...(this.#result.outcome === "cancelled" ? [] : timing), this.#terminalAction()];
 	}
 
 	#terminalAction(): StateAction {
@@ -375,7 +388,7 @@ export class TurnMapper {
 	 */
 	#closeBlock(delta: AssistantDelta, kind: ResponsePartKind.Markdown | ResponsePartKind.Reasoning): StateAction[] {
 		const contentIndex = delta.contentIndex ?? 0;
-		if (this.#parts.get(contentIndex)?.created) {
+		if (this.#parts.has(contentIndex)) {
 			return [];
 		}
 		return this.#appendText({ ...delta, delta: delta.content ?? "" }, kind);
@@ -386,11 +399,11 @@ export class TurnMapper {
 	}
 
 	/**
-	 * Appends streamed text, creating the part on first use.
+	 * Appends streamed text to its part.
 	 *
-	 * The first chunk rides along on `chat/responsePart` rather than being
-	 * followed by a separate `chat/delta`, which halves the actions for short
-	 * responses without changing the reduced state.
+	 * A new part's first chunk rides along on `chat/responsePart` rather than
+	 * being followed by a separate `chat/delta`, which halves the actions for
+	 * short responses without changing the reduced state.
 	 */
 	#appendText(delta: AssistantDelta, kind: ResponsePartKind.Markdown | ResponsePartKind.Reasoning): StateAction[] {
 		const contentIndex = delta.contentIndex ?? 0;
@@ -399,35 +412,63 @@ export class TurnMapper {
 			return [];
 		}
 
-		const responding = this.#setActivity(RESPONDING_ACTIVITY);
+		return [
+			...this.#setActivity(RESPONDING_ACTIVITY),
+			...(kind === ResponsePartKind.Markdown
+				? this.#appendMarkdown(contentIndex, text)
+				: this.#appendReasoning(contentIndex, text)),
+		];
+	}
 
-		let part = this.#parts.get(contentIndex);
-		if (!part) {
-			part = { partId: this.#partId(contentIndex), kind, created: false };
-			this.#parts.set(contentIndex, part);
+	#appendMarkdown(contentIndex: number, text: string): StateAction[] {
+		const partId = this.#parts.get(contentIndex);
+		if (partId) {
+			return [{ type: ActionType.ChatDelta, turnId: this.turnId, partId, content: text }];
 		}
+		const id = this.#partId(contentIndex);
+		this.#parts.set(contentIndex, id);
+		return [
+			...this.#endReasoning(),
+			{
+				type: ActionType.ChatResponsePart,
+				turnId: this.turnId,
+				part: { kind: ResponsePartKind.Markdown, id, content: text },
+			},
+		];
+	}
 
-		if (!part.created) {
-			part.created = true;
+	/** Continues the reasoning run, even from a new block or message, or starts one. */
+	#appendReasoning(contentIndex: number, text: string): StateAction[] {
+		const run = this.#reasoning;
+		if (!run) {
+			const id = this.#partId(contentIndex);
+			const startedAt = Date.now();
+			this.#parts.set(contentIndex, id);
+			this.#reasoning = { partId: id, startedAt, text };
 			return [
-				...responding,
 				{
 					type: ActionType.ChatResponsePart,
 					turnId: this.turnId,
-					part:
-						kind === ResponsePartKind.Markdown
-							? { kind, id: part.partId, content: text }
-							: { kind, id: part.partId, content: text },
+					part: { kind: ResponsePartKind.Reasoning, id, content: text, startedAt: new Date(startedAt).toISOString() },
 				},
 			];
 		}
+		let content = text;
+		if (!this.#parts.has(contentIndex)) {
+			this.#parts.set(contentIndex, run.partId);
+			content = reasoningSeparator(run.text) + text;
+		}
+		run.text += content;
+		return [{ type: ActionType.ChatReasoning, turnId: this.turnId, partId: run.partId, content }];
+	}
 
-		return [
-			...responding,
-			kind === ResponsePartKind.Markdown
-				? { type: ActionType.ChatDelta, turnId: this.turnId, partId: part.partId, content: text }
-				: { type: ActionType.ChatReasoning, turnId: this.turnId, partId: part.partId, content: text },
-		];
+	/** Ends the reasoning run with how long it took: it lasts until an answer or tool call begins, or the turn ends. */
+	#endReasoning(): StateAction[] {
+		const run = this.#reasoning;
+		if (!run) return [];
+		this.#reasoning = undefined;
+		const duration = Math.max(0, Date.now() - run.startedAt);
+		return [{ type: ActionType.ChatReasoning, turnId: this.turnId, partId: run.partId, content: "", duration }];
 	}
 
 	// ── Tool calls ──────────────────────────────────────────────────────────
@@ -444,6 +485,7 @@ export class TurnMapper {
 		this.#toolCallsByIndex.set(contentIndex, toolCallId);
 		const toolName = block.name ?? "tool";
 		return [
+			...this.#endReasoning(),
 			{
 				type: ActionType.ChatToolCallStart,
 				turnId: this.turnId,
@@ -550,7 +592,7 @@ export class TurnMapper {
 		if (outcome) this.#result = outcome === "error" ? { outcome, message } : { outcome };
 		// Nothing is happening once the turn is over; a stale description would
 		// leave the client showing "Reading …" against an idle chat.
-		return [...this.#setActivity(undefined), this.#terminalAction()];
+		return [...this.#setActivity(undefined), ...this.#endTurn()];
 	}
 }
 
