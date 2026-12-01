@@ -410,12 +410,9 @@ export class TurnMapper {
 			return [];
 		}
 
-		return [
-			...this.#setActivity(RESPONDING_ACTIVITY),
-			...(kind === ResponsePartKind.Markdown
-				? this.#appendMarkdown(contentIndex, text)
-				: this.#appendReasoning(contentIndex, text)),
-		];
+		return kind === ResponsePartKind.Markdown
+			? [...this.#setActivity(RESPONDING_ACTIVITY), ...this.#appendMarkdown(contentIndex, text)]
+			: [...this.#setActivity(THINKING_ACTIVITY), ...this.#appendReasoning(contentIndex, text)];
 	}
 
 	#appendMarkdown(contentIndex: number, text: string): StateAction[] {

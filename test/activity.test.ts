@@ -93,6 +93,26 @@ describe("activity over a turn", () => {
 		]);
 	});
 
+	it("keeps saying thinking while the model reasons, and responding once it answers", () => {
+		const delta = (type: string, contentIndex: number, text: string) =>
+			event({
+				type: "message_update",
+				message: { role: "assistant" },
+				assistantMessageEvent: { type, contentIndex, delta: text },
+			});
+		const reasoning = [
+			event({ type: "agent_start" }),
+			event({ type: "message_start", message: { role: "assistant" } }),
+			delta("thinking_delta", 0, "hmm"),
+		];
+		const answered = [...reasoning, delta("text_delta", 1, "done")];
+
+		assert.deepEqual(
+			[run(reasoning).state.activity, run(answered).state.activity],
+			[THINKING_ACTIVITY, RESPONDING_ACTIVITY],
+		);
+	});
+
 	it("clears the description when the turn ends", () => {
 		// A stale one would leave the client showing "Reading …" against an
 		// idle chat.
