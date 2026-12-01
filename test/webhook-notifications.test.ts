@@ -122,6 +122,28 @@ it("limits workspace and detail lengths without splitting a surrogate pair", asy
 	assert.equal(detailAt(1), `${beforeEmoji}…`);
 });
 
+it("puts the turn's message in the detail whatever its origin", async (t) => {
+	const f = await archiveSessionFixture(t);
+	const registrations = new WebhookRegistrationService(f.metadata);
+	const notifications = new WebhookNotifications(f.sessions, registrations);
+	t.after(() => notifications.dispose());
+	registrations.set("offline-client", { url: "https://example.test/push", body: { detail: "$detail" } });
+	const post = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+	f.initialHost.dispatchServerAction(f.chat, {
+		type: ActionType.ChatTurnStarted,
+		turnId: "delegated",
+		startedAt: f.timestamp.toISOString(),
+		message: { text: "Review the change", origin: { kind: MessageKind.Agent } },
+	});
+	f.initialHost.dispatchServerAction(f.chat, {
+		type: ActionType.ChatTurnComplete,
+		turnId: "delegated",
+		duration: 1000,
+	});
+	await eventually("the webhook to start", () => post.mock.callCount() > 0);
+	assert.deepEqual(JSON.parse(String(post.mock.calls[0]?.arguments[1]?.body)), { detail: "Review the change" });
+});
+
 it("loads and fans out persisted registrations without their clients reconnecting", async (t) => {
 	const f = await archiveSessionFixture(t);
 	for (const [id, url] of [

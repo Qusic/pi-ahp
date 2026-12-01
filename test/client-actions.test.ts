@@ -291,30 +291,10 @@ describe("pi client-action policy", () => {
 		}
 	});
 
-	it("validates turn and user-message invariants", async () => {
+	it("validates turn and message invariants", async () => {
 		const { chat } = await createChannels();
 		const agentMessage = userMessage("not from the user", { origin: { kind: MessageKind.Agent } });
 
-		await expectRejected(
-			chat,
-			{
-				type: ActionType.ChatTurnStarted,
-				turnId: "agent-turn",
-				startedAt: new Date().toISOString(),
-				message: agentMessage,
-			},
-			/only start a turn with a user message/,
-		);
-		await expectRejected(
-			chat,
-			{
-				type: ActionType.ChatPendingMessageSet,
-				kind: PendingMessageKind.Queued,
-				id: "agent-queue",
-				message: agentMessage,
-			},
-			/only queue a user message/,
-		);
 		await expectRejected(chat, { type: ActionType.ChatDraftChanged, draft: agentMessage }, /only draft a user message/);
 		await expectRejected(
 			chat,

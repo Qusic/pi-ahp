@@ -319,6 +319,25 @@ describe("chat driver", () => {
 		assert.equal((must(state.turns[0]).responseParts[0] as { content: string }).content, "echo: hello");
 	});
 
+	it("runs messages that do not come from the user as ordinary prompts", async () => {
+		const notification = { text: "the build finished", origin: { kind: MessageKind.SystemNotification } };
+		const request = { text: "now review it", origin: { kind: MessageKind.Agent } };
+		fixture.client.dispatch(fixture.chatChannel, {
+			type: ActionType.ChatTurnStarted,
+			turnId: "t1",
+			startedAt: new Date().toISOString(),
+			message: notification,
+		});
+		setPending(PendingMessageKind.Queued, "q-1", request);
+
+		const state = await untilIdle(2);
+		assert.deepEqual(backend.prompts, ["the build finished", "now review it"]);
+		assert.deepEqual(
+			state.turns.map((turn) => turn.message),
+			[notification, request],
+		);
+	});
+
 	it("adapts supported attachments into pi prompt text", async () => {
 		const text = "inspect the path from the client";
 		const expected = `${text}\n\n${fileURLToPath("file:///outside.ts")}\n\nselected context\n\nembedded context`;

@@ -81,10 +81,6 @@ export interface LiveSession {
 /** Creates the agent backend for a session. Absent in storage-only mode. */
 export type BackendFactory = (session: LiveSession) => Promise<PiBackend> | PiBackend;
 
-function userMessageRejectionReason(message: Message, originReason: string): string | undefined {
-	return messageRejectionReason(message) ?? (message.origin.kind === MessageKind.User ? undefined : originReason);
-}
-
 function unsupportedClientActionReason(action: StateAction): string | undefined {
 	switch (action.type) {
 		case ActionType.SessionActiveClientSet:
@@ -694,10 +690,7 @@ export class SessionRegistry {
 				if (typeof action.turnId !== "string" || typeof action.startedAt !== "string") {
 					return "A turn requires string turnId and startedAt fields";
 				}
-				const invalid = userMessageRejectionReason(
-					action.message,
-					"A client can only start a turn with a user message",
-				);
+				const invalid = messageRejectionReason(action.message);
 				if (invalid) return invalid;
 				if (action.queuedMessageId !== undefined) {
 					return "Only the host can start a queued message";
@@ -716,7 +709,7 @@ export class SessionRegistry {
 				) {
 					return "A pending message requires an id and supported kind";
 				}
-				const invalid = userMessageRejectionReason(action.message, "A client can only queue a user message");
+				const invalid = messageRejectionReason(action.message);
 				if (invalid) return invalid;
 				if (!session?.driver?.holdsSteering(action.id)) return undefined;
 				// Repeating what pi already has changes nothing; anything else would.
@@ -742,7 +735,9 @@ export class SessionRegistry {
 					: "Queued message order must be an array of ids";
 			case ActionType.ChatDraftChanged: {
 				if (action.draft === undefined) return undefined;
-				return userMessageRejectionReason(action.draft, "A client can only draft a user message");
+				const invalid = messageRejectionReason(action.draft);
+				if (invalid) return invalid;
+				return action.draft.origin.kind === MessageKind.User ? undefined : "A client can only draft a user message";
 			}
 			case ActionType.ChatTruncated: {
 				if (action.turnId !== undefined && (typeof action.turnId !== "string" || action.turnId.length === 0)) {
