@@ -1,7 +1,7 @@
 /** AHP changeset lifecycle, refresh, hydration, and immutable Git content. */
 
 import { isUtf8 } from "node:buffer";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -17,6 +17,7 @@ import {
 import mime from "mime";
 import { sessionIdFromUri } from "../core/channels.ts";
 import type { AhpHost, ChannelHydrator } from "../core/host.ts";
+import { isWithin } from "../core/paths.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import { type PiChangesetKind, parsePiChangesetUri, piChangesetCatalogue, piChangesetUri } from "./changeset-uri.ts";
 import { type ChokidarWatchFactory, openChokidarWatchTargets } from "./chokidar-watch-source.ts";
@@ -73,11 +74,6 @@ const DEFAULT_STATE_GRACE_MS = 30_000;
 
 function sameCatalogue(left: SessionState["changesets"], right: SessionState["changesets"]): boolean {
 	return isDeepStrictEqual(left, right);
-}
-
-function isInside(root: string, candidate: string): boolean {
-	const path = relative(root, candidate);
-	return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
 function isText(buffer: Buffer): boolean {
@@ -571,7 +567,7 @@ export class ChangesetService implements ChannelHydrator {
 			metadata = await openChokidarWatchTargets(
 				{
 					targets: metadataTargets,
-					ignored: (path) => !metadataTargets.some((target) => isInside(path, target) || isInside(target, path)),
+					ignored: (path) => !metadataTargets.some((target) => isWithin(path, target) || isWithin(target, path)),
 				},
 				this.#options.metadataWatchFactory,
 			);
@@ -583,7 +579,7 @@ export class ChangesetService implements ChannelHydrator {
 			if (!canWatch()) return;
 			const watcher: ChangesetWatcher = { target: workspace, recursive, metadata };
 			recursive.onChange((path) => {
-				if (metadataRoots.some((root) => isInside(root, path))) return;
+				if (metadataRoots.some((root) => isWithin(root, path))) return;
 				this.#scheduleRefresh(entry);
 			});
 			entry.watcher = watcher;

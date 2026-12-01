@@ -4,9 +4,10 @@ import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 import { constants, type Stats } from "node:fs";
 import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ChangesetFile, FileEdit } from "@microsoft/agent-host-protocol";
+import { isWithin, relativePathWithin } from "../core/paths.ts";
 import type { PiChangesetKind } from "./changeset-uri.ts";
 
 const GIT_BLOB_SCHEME = "git-blob:";
@@ -167,13 +168,7 @@ function gitPathToAbsolute(repositoryRoot: string, path: string): string | undef
 		return undefined;
 	}
 	const absolute = resolve(repositoryRoot, ...path.split("/"));
-	const rel = relative(repositoryRoot, absolute);
-	return rel !== ".." && !rel.startsWith(`..${sep}`) ? absolute : undefined;
-}
-
-function isInside(root: string, candidate: string): boolean {
-	const rel = relative(root, candidate);
-	return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+	return isWithin(repositoryRoot, absolute) ? absolute : undefined;
 }
 
 function numberField(value: string | undefined): number | undefined {
@@ -383,8 +378,9 @@ export class GitChanges implements GitChangesBackend {
 		if (!root) return undefined;
 
 		const [canonicalCwd, canonicalRoot] = await Promise.all([realpath(cwd), realpath(root)]);
-		if (!isInside(canonicalRoot, canonicalCwd)) return undefined;
-		const pathspec = relative(canonicalRoot, canonicalCwd).split(sep).join("/") || ".";
+		const subdirectory = relativePathWithin(canonicalRoot, canonicalCwd);
+		if (subdirectory === undefined) return undefined;
+		const pathspec = subdirectory.split(sep).join("/") || ".";
 		const [headOutput, gitDirectoryOutput, commonGitDirectoryOutput] = await Promise.all([
 			runGit(canonicalRoot, ["rev-parse", "--verify", "HEAD"], {
 				allowFailure: true,
@@ -503,7 +499,7 @@ export class GitChanges implements GitChangesBackend {
 		for (const path of nulPaths(untracked, "git ls-files")) {
 			if (known.has(path)) continue;
 			const absolute = gitPathToAbsolute(workspace.repositoryRoot, path);
-			if (!absolute || !isInside(workspace.cwd, absolute)) continue;
+			if (!absolute || !isWithin(workspace.cwd, absolute)) continue;
 			const content = await boundedRegularFile(absolute, remainingLineCountBytes);
 			if (!content?.regular) continue;
 			const added = content.buffer ? lineCount(content.buffer) : undefined;
@@ -515,7 +511,7 @@ export class GitChanges implements GitChangesBackend {
 
 	pathForBlob(workspace: GitWorkspace, blob: GitBlobRef): string | undefined {
 		const absolute = gitPathToAbsolute(workspace.repositoryRoot, blob.path);
-		return absolute && isInside(workspace.cwd, absolute) ? absolute : undefined;
+		return absolute && isWithin(workspace.cwd, absolute) ? absolute : undefined;
 	}
 
 	async readBlob(workspace: GitWorkspace, blob: GitBlobRef, signal?: AbortSignal): Promise<Buffer> {
@@ -537,8 +533,8 @@ export class GitChanges implements GitChangesBackend {
 		for (const change of changes) {
 			const oldAbsolute = change.oldPath ? gitPathToAbsolute(workspace.repositoryRoot, change.oldPath) : undefined;
 			const newAbsolute = change.newPath ? gitPathToAbsolute(workspace.repositoryRoot, change.newPath) : undefined;
-			const oldPath = oldAbsolute && isInside(workspace.cwd, oldAbsolute) ? change.oldPath : undefined;
-			const newPath = newAbsolute && isInside(workspace.cwd, newAbsolute) ? change.newPath : undefined;
+			const oldPath = oldAbsolute && isWithin(workspace.cwd, oldAbsolute) ? change.oldPath : undefined;
+			const newPath = newAbsolute && isWithin(workspace.cwd, newAbsolute) ? change.newPath : undefined;
 			if ((!oldPath || !oldAbsolute) && (!newPath || !newAbsolute)) continue;
 
 			let before: NonNullable<FileEdit["before"]> | undefined;

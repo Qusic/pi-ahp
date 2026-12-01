@@ -6,10 +6,9 @@ import { ResourceChangeType as Change } from "@microsoft/agent-host-protocol";
 import { isExcluded, matchesPatterns, mergeChange, relativeWatchPath } from "../src/pi/resource-watch-policy.ts";
 
 describe("watch path scope and filters", () => {
-	it("normalizes descendants and rejects siblings and prefix lookalikes", () => {
+	it("keeps descendants and rejects parents, siblings and prefix lookalikes", () => {
 		const root = resolve("workspace");
 		assert.equal(relativeWatchPath(root, root), "");
-		assert.equal(relativeWatchPath(root, resolve(root, "nested/../file.txt")), "file.txt");
 		assert.equal(relativeWatchPath(root, resolve(root, "nested/file.txt")), "nested/file.txt");
 		for (const path of [resolve(root, ".."), resolve(root, "../sibling/file.txt"), `${root}-other/file.txt`]) {
 			assert.equal(relativeWatchPath(root, path), undefined, path);
