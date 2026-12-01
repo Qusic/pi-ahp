@@ -13,6 +13,8 @@
  * This is a *second* mapper, distinct from the streaming one: it works from
  * persisted messages rather than deltas. The file has no prompt-settled event,
  * so the last assistant result in each user turn is the best available outcome.
+ * Where the two describe the same thing, such as a finished tool call, they
+ * share the code, so a reloaded session reads as it did live.
  */
 
 import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -22,14 +24,15 @@ import {
 	type ResponsePart,
 	ResponsePartKind,
 	ToolCallCancellationReason,
+	ToolCallConfirmationReason,
 	ToolCallStatus,
-	type ToolResultContent,
-	ToolResultContentType,
 	type Turn,
 	TurnState,
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
+import { describeFinishedToolCall, describeToolCall, toolInputFor } from "./activity.ts";
 import { COMPACTION_NOTICE, compactionNotification } from "./compaction-notice.ts";
+import { toolCallResult } from "./tool-result.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
 interface ContentBlock {
@@ -45,7 +48,6 @@ interface StoredMessage {
 	readonly role?: string;
 	readonly content?: string | ContentBlock[];
 	readonly toolCallId?: string;
-	readonly toolName?: string;
 	readonly isError?: boolean;
 	readonly stopReason?: string;
 	readonly errorMessage?: string;
@@ -63,13 +65,6 @@ function blocksOf(message: StoredMessage): ContentBlock[] {
 	return Array.isArray(message.content) ? message.content : [];
 }
 
-function plainText(message: StoredMessage): string {
-	return blocksOf(message)
-		.filter((block) => block.type === "text" && typeof block.text === "string")
-		.map((block) => block.text as string)
-		.join("");
-}
-
 function toUsage(message: StoredMessage): UsageInfo | undefined {
 	const usage = message.usage;
 	if (!usage) {
@@ -84,8 +79,9 @@ function toUsage(message: StoredMessage): UsageInfo | undefined {
 	};
 }
 
-function textContent(text: string): ToolResultContent[] {
-	return [{ type: ToolResultContentType.Text, text }];
+/** Milliseconds between two of pi's entry timestamps. */
+function elapsed(from: string, to: string): number {
+	return Math.max(0, Date.parse(to) - Date.parse(from));
 }
 
 /** A completed turn cannot leave a tool call running indefinitely. */
@@ -124,11 +120,15 @@ interface PendingTurn {
 	result: StoredTurnResult;
 	/** Last non-user entry belonging to this turn; a user entry is not an inclusive anchor. */
 	anchor: string | undefined;
+	/** When pi stored the agent's last message in this turn, an assistant reply or a tool result. */
+	endedAt: string | undefined;
 }
 
 export interface RebuildOptions {
 	/** Prefix for generated turn ids; only needs to be stable within a chat. */
 	readonly turnIdPrefix?: string;
+	/** Renders tool paths relative to it, as the live mapper does. */
+	readonly workingDirectory?: string;
 }
 
 export interface RebuiltHistory {
@@ -163,8 +163,8 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 	const turns: Turn[] = [];
 	const anchors = new Map<string, string>();
 	let current: PendingTurn | undefined;
-	/** toolCallId → index in `current.parts`, so a result can find its call. */
-	let toolCallParts = new Map<string, number>();
+	/** toolCallId → where its call is in `current.parts`, and how it reads once finished. */
+	let toolCallParts = new Map<string, { index: number; finished: string }>();
 
 	const closeTurn = (): void => {
 		if (!current) {
@@ -191,6 +191,10 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 					: parts,
 			usage: current.usage,
 			state: result.state,
+			// pi stamps each entry as it stores it, so the turn ran until the agent's
+			// last message. A compaction or `!command` kept with the turn may have come
+			// much later, so neither extends it.
+			...(current.endedAt === undefined ? {} : { duration: elapsed(current.startedAt, current.endedAt) }),
 		});
 		current = undefined;
 		toolCallParts = new Map();
@@ -207,6 +211,7 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 			usage: undefined,
 			result: { state: TurnState.Complete },
 			anchor: undefined,
+			endedAt: undefined,
 		};
 		current = turn;
 		return turn;
@@ -278,18 +283,23 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 							content: block.thinking,
 						});
 					} else if (block.type === "toolCall" && block.id) {
-						toolCallParts.set(block.id, turn.parts.length);
+						const toolName = block.name ?? "tool";
+						const toolInput = toolInputFor(toolName, block.arguments);
+						toolCallParts.set(block.id, {
+							index: turn.parts.length,
+							finished: describeFinishedToolCall(toolName, block.arguments, options.workingDirectory),
+						});
 						turn.parts.push({
 							kind: ResponsePartKind.ToolCall,
 							toolCall: {
 								status: ToolCallStatus.Running,
 								toolCallId: block.id,
-								toolName: block.name ?? "tool",
-								displayName: block.name ?? "tool",
-								invocationMessage: block.name ?? "tool",
-								toolInput: block.arguments === undefined ? undefined : JSON.stringify(block.arguments),
-								confirmed: "setting",
-							} as never,
+								toolName,
+								displayName: toolName,
+								invocationMessage: describeToolCall(toolName, block.arguments, options.workingDirectory),
+								...(toolInput !== undefined ? { toolInput } : {}),
+								confirmed: ToolCallConfirmationReason.Setting,
+							},
 						});
 					}
 					index += 1;
@@ -305,6 +315,7 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 					turn.result = { state: TurnState.Complete };
 				}
 				turn.anchor = entry.id;
+				turn.endedAt = entry.timestamp;
 				break;
 			}
 
@@ -312,22 +323,19 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 				if (!current) break;
 				current.entryIds.add(entry.id);
 				current.anchor = entry.id;
-				const partIndex = message.toolCallId ? toolCallParts.get(message.toolCallId) : undefined;
-				if (partIndex === undefined) break;
-				const existing = current.parts[partIndex] as { toolCall: Record<string, unknown> } | undefined;
+				current.endedAt = entry.timestamp;
+				const call = message.toolCallId ? toolCallParts.get(message.toolCallId) : undefined;
+				if (call === undefined) break;
+				const existing = current.parts[call.index] as { toolCall: Record<string, unknown> } | undefined;
 				if (!existing) {
 					break;
 				}
-				const text = plainText(message);
-				const success = message.isError !== true;
-				current.parts[partIndex] = {
+				current.parts[call.index] = {
 					kind: ResponsePartKind.ToolCall,
 					toolCall: {
 						...existing.toolCall,
 						status: ToolCallStatus.Completed,
-						success,
-						pastTenseMessage: success ? `Ran ${message.toolName ?? "tool"}` : `${message.toolName ?? "tool"} failed`,
-						...(text ? { content: textContent(text) } : {}),
+						...toolCallResult(call.finished, message, message.isError === true),
 					},
 				} as ResponsePart;
 				break;
@@ -362,5 +370,5 @@ export function rebuildTurnsFromSession(manager: SessionManager, options: Rebuil
 
 /** As {@link rebuildTurnsFromSession}, with truncation anchors. */
 export function rebuildHistoryFromSession(manager: SessionManager, options: RebuildOptions = {}): RebuiltHistory {
-	return rebuildHistory(manager.getBranch(), options);
+	return rebuildHistory(manager.getBranch(), { ...options, workingDirectory: manager.getCwd() });
 }

@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { type AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
 import { InProcessPiBackend } from "../../src/pi/in-process-backend.ts";
+import { must } from "./assertions.ts";
 import type { RecordedFixture } from "./recorded-fixtures.ts";
 import type { RecordedInteraction, RecordedScenario } from "./recorded-scenarios.ts";
 
@@ -85,6 +86,12 @@ async function performInteraction(
 	}
 }
 
+/** What pi did in a replayed scenario: the events it emitted and the session file it wrote. */
+export interface Replay {
+	readonly events: AgentSessionEvent[];
+	readonly sessionFile: string;
+}
+
 /**
  * Drives pi with every provider turn in a recorded scenario.
  *
@@ -95,7 +102,7 @@ export async function replayTurns(
 	fixture: RecordedFixture,
 	scenario: RecordedScenario,
 	environment: ReplayEnvironment,
-): Promise<AgentSessionEvent[]> {
+): Promise<Replay> {
 	if (fixture.name !== scenario.name) {
 		throw new Error(`fixture ${fixture.name} cannot be replayed as scenario ${scenario.name}`);
 	}
@@ -113,12 +120,10 @@ export async function replayTurns(
 			writeFileSync(target, contents);
 		}
 
-		backend = await InProcessPiBackend.create({
-			cwd: workspace,
-			sessionManager: SessionManager.create(workspace, join(environment.agentDir, "sessions", fixture.name), {
-				id: `replay-${fixture.name}`,
-			}),
+		const sessionManager = SessionManager.create(workspace, join(environment.agentDir, "sessions", fixture.name), {
+			id: `replay-${fixture.name}`,
 		});
+		backend = await InProcessPiBackend.create({ cwd: workspace, sessionManager });
 		backend.session.setActiveToolsByName(backend.session.getAllTools().map((tool) => tool.name));
 
 		let index = 0;
@@ -174,7 +179,7 @@ export async function replayTurns(
 		if (index !== fixture.turns.length) {
 			throw new Error(`${fixture.name}: replay consumed ${index} of ${fixture.turns.length} provider turns`);
 		}
-		return events;
+		return { events, sessionFile: must(sessionManager.getSessionFile(), "session file") };
 	} finally {
 		backend?.dispose();
 		rmSync(workspace, { recursive: true, force: true });

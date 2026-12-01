@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { type AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	type ChatState,
 	chatReducer,
@@ -16,6 +16,7 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
 import { TurnMapper, userTurnStarted } from "../src/pi/event-mapper.ts";
+import { rebuildTurnsFromSession } from "../src/pi/history.ts";
 import { loadRecordedFixtures } from "./support/recorded-fixtures.ts";
 import { createReplayEnvironment, type ReplayEnvironment, replayTurns } from "./support/replay.ts";
 import { assertValid } from "./support/schema.ts";
@@ -95,8 +96,34 @@ function turnShape(turn: Turn): unknown {
 	};
 }
 
+/**
+ * A turn as a client receives it, but for the ids and timing that live mapping
+ * and a rebuild each generate. JSON drops undefined fields, as the wire does.
+ */
+function withoutIdsOrTiming(turn: Turn): unknown {
+	const responseParts = turn.responseParts.map((part) => {
+		switch (part.kind) {
+			case ResponsePartKind.Markdown:
+				return { ...part, id: undefined };
+			case ResponsePartKind.Reasoning:
+				// pi streams "\n\n" after each part of a reasoning summary but stores the
+				// parts joined, so live reasoning can end in blank lines a rebuild never sees.
+				return { ...part, id: undefined, content: part.content.trimEnd() };
+			default:
+				return part;
+		}
+	});
+	return JSON.parse(
+		JSON.stringify({ ...turn, id: undefined, startedAt: undefined, duration: undefined, responseParts }),
+	);
+}
+
 /** Maps each independent prompt run and removes timing and generated IDs. */
-function ahpBehavior(events: readonly AgentSessionEvent[], prompt: string): unknown[] {
+function ahpBehavior(
+	events: readonly AgentSessionEvent[],
+	prompt: string,
+	shape: (turn: Turn) => unknown = turnShape,
+): unknown[] {
 	return settledRuns(events).map((run, index) => {
 		const turnId = `replay-${index}`;
 		const mapper = new TurnMapper(turnId, 0);
@@ -112,7 +139,7 @@ function ahpBehavior(events: readonly AgentSessionEvent[], prompt: string): unkn
 		let state = initialChatState(`ahp-chat:/replay-${index}`, "Replay");
 		for (const action of actions) state = chatReducer(state, action as never);
 		assert.equal(state.activeTurn, undefined);
-		return (state as ChatState).turns.map(turnShape);
+		return (state as ChatState).turns.map(shape);
 	});
 }
 
@@ -130,11 +157,36 @@ describe("recorded provider streams preserve AHP-visible behavior", { concurrenc
 	for (const { scenario, fixture } of fixtures) {
 		it(fixture.name, async () => {
 			assert.ok(fixture.turns.length > 0, `${fixture.name}: no recorded provider turns`);
-			const replayed = await replayTurns(fixture, scenario, environment);
+			const { events } = await replayTurns(fixture, scenario, environment);
 			assert.deepEqual(
-				ahpBehavior(replayed, fixture.prompt),
+				ahpBehavior(events, fixture.prompt),
 				ahpBehavior(fixture.events, fixture.prompt),
 				`${fixture.name}: current pi events no longer produce the recorded AHP behavior`,
+			);
+		});
+	}
+});
+
+describe("history reloaded from pi's session file reads as it did live", { concurrency: false }, () => {
+	let environment: ReplayEnvironment;
+
+	before(() => {
+		environment = createReplayEnvironment();
+	});
+
+	after(() => {
+		environment.close();
+	});
+
+	for (const { scenario, fixture } of fixtures) {
+		// pi does not record that a manual compaction came after the prompt rather
+		// than inside it, so the rebuild keeps its notice with the last turn.
+		if (scenario.followUp?.compact) continue;
+		it(fixture.name, async () => {
+			const { events, sessionFile } = await replayTurns(fixture, scenario, environment);
+			assert.deepEqual(
+				rebuildTurnsFromSession(SessionManager.open(sessionFile)).map(withoutIdsOrTiming),
+				ahpBehavior(events, fixture.prompt, withoutIdsOrTiming).flat(),
 			);
 		});
 	}

@@ -11,7 +11,7 @@
 
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { Turn } from "@microsoft/agent-host-protocol";
-import { rebuildHistory } from "./history.ts";
+import { rebuildTurnsFromSession } from "./history.ts";
 
 /** Turns per page. Large enough to be worth a round-trip, small enough to stay cheap. */
 export const DEFAULT_PAGE_SIZE = 20;
@@ -21,11 +21,6 @@ export interface TurnsPage {
 	readonly turns: Turn[];
 	/** Cursor for the next page older than this one, absent when at the beginning. */
 	readonly nextCursor?: string;
-}
-
-/** The same chronological branch and turn identities used by hydration. */
-function fullBranchTurns(manager: SessionManager, prefix: string): Turn[] {
-	return rebuildHistory(manager.getBranch(), { turnIdPrefix: prefix }).turns;
 }
 
 /** Initial complete-turn tail; a cursor means earlier turns remain available. */
@@ -52,7 +47,7 @@ export function loadOlderTurns(
 	if (!cursor) {
 		return { turns: [] };
 	}
-	const full = fullBranchTurns(manager, prefix);
+	const full = rebuildTurnsFromSession(manager, { turnIdPrefix: prefix });
 	const boundary = full.findIndex((turn) => turn.id === cursor);
 	if (boundary <= 0) {
 		return { turns: [] };

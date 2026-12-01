@@ -36,9 +36,6 @@ import {
 	ResponsePartKind,
 	type StateAction,
 	ToolCallConfirmationReason,
-	type ToolCallResult,
-	type ToolResultContent,
-	ToolResultContentType,
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
 import {
@@ -49,6 +46,7 @@ import {
 	toolInputFor,
 } from "./activity.ts";
 import { compactionNotification } from "./compaction-notice.ts";
+import { toolCallResult, toolResultContent } from "./tool-result.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
 /** Provisional turn result, overridden if the owning prompt rejects or is cancelled. */
@@ -104,44 +102,6 @@ function toUsageInfo(usage: PiUsage | undefined, model: string | undefined): Usa
 		...(usage.cacheRead !== undefined ? { cacheReadTokens: usage.cacheRead } : {}),
 		...(model ? { model } : {}),
 	};
-}
-
-function textContent(text: string): ToolResultContent[] {
-	return [{ type: ToolResultContentType.Text, text }];
-}
-
-/**
- * The unified diff pi computes for an edit, if this result carries one.
- *
- * `edit` is the only built-in tool that reports structured details, and its
- * text says how many blocks were replaced — a count the client cannot render
- * or check. The patch beside it is the part worth showing, in the same
- * monospace block a shell command gets.
- */
-function editPatch(result: unknown): string | undefined {
-	const patch = (result as { details?: { patch?: unknown } } | undefined)?.details?.patch;
-	return typeof patch === "string" && patch.length > 0 ? patch : undefined;
-}
-
-/** Flattens pi's tool result content blocks into the protocol's text blocks. */
-function toolResultContent(result: unknown): ToolResultContent[] | undefined {
-	const blocks = (result as { content?: unknown[] } | undefined)?.content;
-	if (!Array.isArray(blocks)) {
-		return undefined;
-	}
-	const texts = blocks
-		.filter((block): block is { type: "text"; text: string } => (block as { type?: string })?.type === "text")
-		.map((block) => block.text)
-		.filter((text) => text.length > 0);
-	return texts.length > 0 ? textContent(texts.join("\n")) : undefined;
-}
-
-/** The text a tool reported, joined as a client would render it. */
-function textOf(content: ToolResultContent[] | undefined): string {
-	return (content ?? [])
-		.map((block) => (block as { type?: string; text?: string }).text ?? "")
-		.join("")
-		.trim();
 }
 
 export interface TurnMapperOptions {
@@ -222,7 +182,7 @@ export class TurnMapper {
 				return this.#onToolUpdate(event as { toolCallId: string; partialResult?: unknown });
 			case "tool_execution_end":
 				return [
-					...this.#onToolEnd(event as { toolCallId: string; toolName: string; result?: unknown; isError?: boolean }),
+					...this.#onToolEnd(event as { toolCallId: string; result?: unknown; isError?: boolean }),
 					// Back to the model. Kept out of `#onToolEnd`, which bails
 					// early for a call it never saw start — activity is display
 					// state and should not depend on that bookkeeping.
@@ -571,28 +531,13 @@ export class TurnMapper {
 			: [];
 	}
 
-	#onToolEnd(event: { toolCallId: string; toolName: string; result?: unknown; isError?: boolean }): StateAction[] {
+	#onToolEnd(event: { toolCallId: string; result?: unknown; isError?: boolean }): StateAction[] {
 		const finished = this.#liveToolCalls.get(event.toolCallId);
-		if (!this.#liveToolCalls.delete(event.toolCallId)) {
+		if (finished === undefined) {
 			return [];
 		}
-		const success = event.isError !== true;
-		const patch = editPatch(event.result);
-		const content = patch ? textContent(patch) : toolResultContent(event.result);
-		// A failed tool has already said why — an ENOENT naming the path it could
-		// not open, a non-zero exit with its stderr. That text is what belongs in
-		// `error.message`, which is where a client looks; restating the tool's name
-		// there leaves the reason visible only to clients that also render content.
-		const reported = textOf(content);
-		const result: ToolCallResult = {
-			success,
-			// Reuses what the call announced, so the completed line names the same
-			// subject the running one did rather than dropping back to the tool.
-			pastTenseMessage: success ? (finished ?? `Ran ${event.toolName}`) : `${finished ?? event.toolName} failed`,
-			...(content ? { content } : {}),
-			// `ToolCallResult.error` is its own shape (message + code), not `ErrorInfo`.
-			...(success ? {} : { error: { message: reported || `${event.toolName} failed` } }),
-		};
+		this.#liveToolCalls.delete(event.toolCallId);
+		const result = toolCallResult(finished, event.result, event.isError === true);
 		return [{ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId: event.toolCallId, result }];
 	}
 

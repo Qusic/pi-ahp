@@ -207,4 +207,80 @@ describe("rebuilding a user-visible branch", () => {
 			ToolCallCancellationReason.Skipped,
 		);
 	});
+
+	it("describes tool calls from the session's working directory, in older pages too", () => {
+		const manager = session();
+		user(manager, "read the notes");
+		manager.appendMessage({
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "call-1", name: "read", arguments: { path: `${manager.getCwd()}/src/notes.txt` } },
+			],
+			stopReason: "toolUse",
+			timestamp: 0,
+		} as never);
+		manager.appendMessage({
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "read",
+			content: [{ type: "text", text: "notes" }],
+			isError: false,
+			timestamp: 0,
+		} as never);
+		user(manager, "thanks");
+
+		const { turns } = rebuildHistoryFromSession(manager);
+		const part = must(turns[0]?.responseParts.find((candidate) => candidate.kind === ResponsePartKind.ToolCall));
+		assert.ok(part.toolCall.status === ToolCallStatus.Completed);
+		assert.deepEqual(
+			{ invocationMessage: part.toolCall.invocationMessage, pastTenseMessage: part.toolCall.pastTenseMessage },
+			{ invocationMessage: "Reading src/notes.txt", pastTenseMessage: "Read src/notes.txt" },
+		);
+		const older = loadOlderTurns(manager, "turn", initialTurnsWindow(turns, 1).nextCursor, 1);
+		assert.deepEqual(older.turns, turns.slice(0, 1));
+	});
+
+	it("times a turn until the agent's last message", (t) => {
+		t.mock.timers.enable({ apis: ["Date"] });
+		const manager = session();
+		user(manager, "answered");
+		t.mock.timers.tick(1_500);
+		const answer = assistant(manager, "answer");
+		// Kept with the turn, but run an hour later.
+		t.mock.timers.tick(3_600_000);
+		manager.appendMessage({
+			role: "bashExecution",
+			command: "ls",
+			output: "notes.txt",
+			exitCode: 0,
+			timestamp: 0,
+		} as never);
+		manager.appendCompaction("summary", answer, 100);
+
+		user(manager, "ended by a tool");
+		t.mock.timers.tick(1_000);
+		manager.appendMessage({
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call-1", name: "finish", arguments: {} }],
+			stopReason: "toolUse",
+			timestamp: 0,
+		} as never);
+		t.mock.timers.tick(2_000);
+		// A tool can end the run, leaving its result as the turn's last message.
+		manager.appendMessage({
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "finish",
+			content: [{ type: "text", text: "done" }],
+			isError: false,
+			timestamp: 0,
+		} as never);
+
+		user(manager, "never answered");
+
+		assert.deepEqual(
+			rebuildHistoryFromSession(manager).turns.map((turn) => turn.duration),
+			[1_500, 3_000, undefined],
+		);
+	});
 });
