@@ -1,6 +1,30 @@
-/** How pi's tool results read in the protocol, whether live or rebuilt from pi's session. */
+/** How pi's output reads as AHP response parts, the same live or rebuilt from pi's session. */
 
-import { type ToolCallResult, type ToolResultContent, ToolResultContentType } from "@microsoft/agent-host-protocol";
+import {
+	ResponsePartKind,
+	type SystemNotificationResponsePart,
+	type ToolCallResult,
+	type ToolResultContent,
+	ToolResultContentType,
+} from "@microsoft/agent-host-protocol";
+
+/** Compaction changes the model's context, not the user's visible transcript. */
+export const COMPACTION_NOTICE = "Conversation compacted. Earlier messages remain available in history.";
+
+export function compactionNotification(): SystemNotificationResponsePart {
+	return { kind: ResponsePartKind.SystemNotification, content: COMPACTION_NOTICE };
+}
+
+/**
+ * What goes between a reasoning run's text so far and its next piece.
+ *
+ * AHP times a contiguous run of reasoning rather than a provider's block, so
+ * consecutive reasoning blocks, even across assistant messages, share one part.
+ * Each piece starts a paragraph of its own.
+ */
+export function reasoningSeparator(before: string): string {
+	return before.endsWith("\n\n") ? "" : "\n\n";
+}
 
 function textContent(text: string): ToolResultContent[] {
 	return [{ type: ToolResultContentType.Text, text }];

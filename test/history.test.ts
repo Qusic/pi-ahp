@@ -10,8 +10,8 @@ import {
 	ToolCallStatus,
 	TurnState,
 } from "@microsoft/agent-host-protocol";
-import { COMPACTION_NOTICE } from "../src/pi/compaction-notice.ts";
 import { CLEAR_ALL_ANCHOR, rebuildHistoryFromSession } from "../src/pi/history.ts";
+import { COMPACTION_NOTICE } from "../src/pi/response-parts.ts";
 import { initialTurnsWindow, loadOlderTurns } from "../src/pi/turn-paging.ts";
 import { must } from "./support/assertions.ts";
 

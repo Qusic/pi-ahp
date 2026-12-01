@@ -45,9 +45,7 @@ import {
 	THINKING_ACTIVITY,
 	toolInputFor,
 } from "./activity.ts";
-import { compactionNotification } from "./compaction-notice.ts";
-import { reasoningSeparator } from "./reasoning.ts";
-import { toolCallResult, toolResultContent } from "./tool-result.ts";
+import { compactionNotification, reasoningSeparator, toolCallResult, toolResultContent } from "./response-parts.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
 /** Provisional turn result, overridden if the owning prompt rejects or is cancelled. */

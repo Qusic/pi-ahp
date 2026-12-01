@@ -32,9 +32,7 @@ import {
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
 import { describeFinishedToolCall, describeToolCall, toolInputFor } from "./activity.ts";
-import { COMPACTION_NOTICE, compactionNotification } from "./compaction-notice.ts";
-import { reasoningSeparator } from "./reasoning.ts";
-import { toolCallResult } from "./tool-result.ts";
+import { COMPACTION_NOTICE, compactionNotification, reasoningSeparator, toolCallResult } from "./response-parts.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
 interface ContentBlock {
