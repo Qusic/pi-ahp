@@ -33,7 +33,7 @@ export interface PiHostOptions extends HostOptions {
 	/** Working directory for sessions created without one. Defaults to `process.cwd()`. */
 	readonly workingDirectory?: string;
 	/** Injectable for tests; defaults to pi's real model runtime. */
-	readonly modelRuntime?: Pick<ModelRuntime, "getAvailable">;
+	readonly modelRuntime?: Pick<ModelRuntime, "getAvailable" | "getProvider">;
 	/** Injectable for tests; defaults to checked trash-then-unlink deletion. */
 	readonly deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 	/** Injectable for tests; defaults to an in-process `AgentSession`. */
@@ -73,7 +73,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		completionTriggerCharacters: options.completionTriggerCharacters ?? [MENTION_TRIGGER],
 	});
 
-	let modelRuntime: Pick<ModelRuntime, "getAvailable">;
+	let modelRuntime: Pick<ModelRuntime, "getAvailable" | "getProvider">;
 	let settingsManager: SettingsManager | undefined;
 	if (options.modelRuntime) {
 		modelRuntime = options.modelRuntime;
@@ -94,7 +94,10 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 	// A user with no configured provider still gets a usable host — they just
 	// see an agent with no models, which is the honest representation.
 	const models = await modelRuntime.getAvailable().catch(() => []);
-	installRootChannel(host, [buildAgentInfo(models as never)]);
+	// Name each provider as pi shows it.
+	installRootChannel(host, [
+		buildAgentInfo(models as never, (provider) => modelRuntime.getProvider(provider)?.name ?? provider),
+	]);
 
 	const configuredProvider = settingsManager?.getDefaultProvider();
 	const configuredId = settingsManager?.getDefaultModel();

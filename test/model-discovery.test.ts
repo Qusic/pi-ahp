@@ -80,12 +80,12 @@ it("advertises extension models and uses pi's configured default", async () => {
 		const advertised = Object.fromEntries(
 			(rootState.agents[0]?.models ?? []).map((model) => [
 				model.id,
-				{ provider: model.provider, piProvider: model._meta?.piProvider },
+				{ provider: model.provider, vendor: model.vendor },
 			]),
 		);
 		assert.deepEqual(advertised, {
-			"fixture/other-model": { provider: "pi", piProvider: "fixture" },
-			"fixture/fixture-model": { provider: "pi", piProvider: "fixture" },
+			"fixture/other-model": { provider: "pi", vendor: "Fixture" },
+			"fixture/fixture-model": { provider: "pi", vendor: "Fixture" },
 		});
 
 		const id = "default-selection";

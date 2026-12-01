@@ -66,7 +66,7 @@ describe("model mapping", () => {
 	});
 
 	it("exposes thinking level as a model configSchema", () => {
-		const info = toSessionModelInfo(model());
+		const info = toSessionModelInfo(model(), "Anthropic");
 		const property = info.configSchema?.properties[THINKING_CONFIG_KEY];
 
 		assert.ok(property);
@@ -79,17 +79,17 @@ describe("model mapping", () => {
 	});
 
 	it("maps pi input modalities onto the vision capability", () => {
-		assert.equal(toSessionModelInfo(model()).supportsVision, true);
-		assert.equal(toSessionModelInfo(model({ input: ["text"] })).supportsVision, false);
+		assert.equal(toSessionModelInfo(model(), "Anthropic").supportsVision, true);
+		assert.equal(toSessionModelInfo(model({ input: ["text"] }), "Anthropic").supportsVision, false);
 	});
 
 	it("omits the configSchema when there is nothing to choose", () => {
 		// A single-option picker is worse than no picker.
-		assert.equal(toSessionModelInfo(model({ reasoning: false })).configSchema, undefined);
+		assert.equal(toSessionModelInfo(model({ reasoning: false }), "Anthropic").configSchema, undefined);
 	});
 
 	it("produces a schema-conforming AgentInfo", () => {
-		const agent = buildAgentInfo([model(), model({ id: "gpt-5", name: "GPT-5", reasoning: false })]);
+		const agent = buildAgentInfo([model(), model({ id: "gpt-5", name: "GPT-5", reasoning: false })], () => "Anthropic");
 
 		assert.equal(agent.provider, PI_PROVIDER);
 		assert.equal(agent.models.length, 2);

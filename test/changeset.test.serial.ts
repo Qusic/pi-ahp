@@ -99,7 +99,7 @@ describe("Git changesets", () => {
 		const metadata = new MetadataStore(join(sessionRoot, "ahp"));
 		built = await createPiHost({
 			workingDirectory: workspace,
-			modelRuntime: { getAvailable: async () => [] },
+			modelRuntime: { getAvailable: async () => [], getProvider: () => undefined },
 			sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 			metadata,
 			createBackend: () => ({
@@ -403,7 +403,7 @@ it("resumes changeset updates when durable session deletion fails", async () => 
 	const metadata = new MetadataStore(join(sessionRoot, "ahp"));
 	const built = await createPiHost({
 		workingDirectory: workspace,
-		modelRuntime: { getAvailable: async () => [] },
+		modelRuntime: { getAvailable: async () => [], getProvider: () => undefined },
 		sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 		metadata,
 		createBackend: () => ({

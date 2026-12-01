@@ -63,12 +63,14 @@ function thinkingConfigSchema(model: Model<never>): ConfigSchema | undefined {
 	};
 }
 
-export function toSessionModelInfo(model: Model<never>): SessionModelInfo {
+export function toSessionModelInfo(model: Model<never>, vendor: string): SessionModelInfo {
 	const configSchema = thinkingConfigSchema(model);
 	return {
 		id: modelSelectionId(model),
 		provider: PI_PROVIDER,
 		name: model.name,
+		// AHP's vendor may name whoever serves the model; in pi that is its provider.
+		vendor,
 		maxContextWindow: model.contextWindow,
 		maxOutputTokens: model.maxTokens,
 		supportsVision: model.input.includes("image"),
@@ -76,7 +78,6 @@ export function toSessionModelInfo(model: Model<never>): SessionModelInfo {
 		// `_meta` is the protocol's documented place for provider-specific
 		// extras; clients may surface pricing but must not depend on it.
 		_meta: {
-			piProvider: model.provider,
 			api: model.api,
 			pricing: model.cost,
 		},
@@ -96,12 +97,12 @@ export function toSessionModelInfo(model: Model<never>): SessionModelInfo {
  * declared. Their absence is what tells a client not to attempt those calls.
  * Vision is model-specific instead and is published on each model above.
  */
-export function buildAgentInfo(models: readonly Model<never>[]): AgentInfo {
+export function buildAgentInfo(models: readonly Model<never>[], providerName: (provider: string) => string): AgentInfo {
 	return {
 		provider: PI_PROVIDER,
 		displayName: "pi",
 		description: "pi coding agent",
-		models: models.map(toSessionModelInfo),
+		models: models.map((model) => toSessionModelInfo(model, providerName(model.provider))),
 		protectedResources: [],
 	};
 }

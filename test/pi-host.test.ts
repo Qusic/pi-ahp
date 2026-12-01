@@ -43,7 +43,7 @@ it("wires product services through createPiHost", async (t) => {
 	const built = await createPiHost({
 		serverInfo: { name: "pi-ahp", version: "composition-test" },
 		workingDirectory: workspace,
-		modelRuntime: { getAvailable: async () => [] },
+		modelRuntime: { getAvailable: async () => [], getProvider: () => undefined },
 		sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 		metadata,
 		createBackend: () => ({
@@ -198,7 +198,7 @@ it("restores persisted archive in cold and live summaries, and on the chat, with
 	});
 	built = await createPiHost({
 		workingDirectory: workspace,
-		modelRuntime: { getAvailable: async () => [] },
+		modelRuntime: { getAvailable: async () => [], getProvider: () => undefined },
 		sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 		metadata,
 		createBackend,
