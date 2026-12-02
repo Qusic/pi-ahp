@@ -23,7 +23,7 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
 import { TurnMapper, userTurnStarted } from "../src/pi/event-mapper.ts";
-import { COMPACTION_NOTICE } from "../src/pi/response-parts.ts";
+import { COMPACTION_NOTICE } from "../src/pi/pi-output.ts";
 import { must, turnError } from "./support/assertions.ts";
 import { ONE_PIXEL_PNG } from "./support/images.ts";
 import { assertValid } from "./support/schema.ts";

@@ -36,23 +36,20 @@ import {
 	ResponsePartKind,
 	type StateAction,
 	ToolCallConfirmationReason,
-	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
+import { describeToolCall, RESPONDING_ACTIVITY, THINKING_ACTIVITY, toolCallDescription } from "./activity.ts";
 import {
-	describeFinishedToolCall,
-	describeToolCall,
-	RESPONDING_ACTIVITY,
-	THINKING_ACTIVITY,
-	toolInputFor,
-} from "./activity.ts";
-import { compactionNotification, reasoningSeparator, toolCallResult, toolResultContent } from "./response-parts.ts";
+	agentRunFailure,
+	compactionNotification,
+	type PiUsage,
+	reasoningSeparator,
+	type TurnResult,
+	toolCallResult,
+	toolResultContent,
+	turnResultOf,
+	usageOf,
+} from "./pi-output.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
-
-/** Provisional turn result, overridden if the owning prompt rejects or is cancelled. */
-type TurnOutcome = "complete" | "cancelled" | "error";
-type TurnResult =
-	| { readonly outcome: "complete" | "cancelled" }
-	| { readonly outcome: "error"; readonly message: string | undefined };
 
 /** Reasoning under way, which AHP times from its first text until an answer or tool call begins. */
 interface ReasoningRun {
@@ -70,14 +67,7 @@ interface AssistantDelta {
 	readonly content?: string;
 	readonly toolCall?: { id?: string; name?: string; arguments?: unknown };
 	readonly partial?: { content?: unknown[] };
-	readonly message?: { usage?: PiUsage; stopReason?: string };
 	readonly error?: { errorMessage?: string; stopReason?: string };
-}
-
-interface PiUsage {
-	readonly input?: number;
-	readonly output?: number;
-	readonly cacheRead?: number;
 }
 
 interface PiMessageEnd {
@@ -88,18 +78,6 @@ interface PiMessageEnd {
 		readonly responseModel?: string;
 		readonly stopReason?: string;
 		readonly errorMessage?: string;
-	};
-}
-
-function toUsageInfo(usage: PiUsage | undefined, model: string | undefined): UsageInfo | undefined {
-	if (!usage) {
-		return undefined;
-	}
-	return {
-		...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
-		...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
-		...(usage.cacheRead !== undefined ? { cacheReadTokens: usage.cacheRead } : {}),
-		...(model ? { model } : {}),
 	};
 }
 
@@ -138,6 +116,7 @@ export class TurnMapper {
 	#toolCallsByIndex = new Map<number, string>();
 	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
 	readonly #liveToolCalls = new Map<string, string>();
+	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
 	#result: TurnResult = { outcome: "complete" };
 	/** Streaming error for the current assistant message, not an earlier retry. */
 	#attemptErrorMessage: string | undefined;
@@ -248,16 +227,14 @@ export class TurnMapper {
 		// replaces their provisional turn outcome. Pi's real message_end always
 		// has a terminal stopReason; missing/pending reasons leave the delta
 		// fallback intact.
-		if (event.message.stopReason === "aborted") {
-			this.#result = { outcome: "cancelled" };
-		} else if (event.message.stopReason === "error") {
-			this.#result = { outcome: "error", message: event.message.errorMessage ?? this.#attemptErrorMessage };
-		} else if (event.message.stopReason && event.message.stopReason !== "pending") {
-			this.#result = { outcome: "complete" };
-		}
+		const result = turnResultOf({
+			...event.message,
+			errorMessage: event.message.errorMessage ?? this.#attemptErrorMessage,
+		});
+		if (result) this.#result = result;
 		this.#attemptErrorMessage = undefined;
 
-		const usage = toUsageInfo(event.message.usage, event.message.responseModel ?? event.message.model);
+		const usage = usageOf(event.message);
 		return usage ? [{ type: ActionType.ChatUsage, turnId: this.turnId, usage }] : [];
 	}
 
@@ -331,10 +308,7 @@ export class TurnMapper {
 					type: ActionType.ChatError,
 					turnId: this.turnId,
 					duration,
-					part: {
-						kind: ResponsePartKind.Error,
-						error: { errorType: "agentRunFailed", message: this.#result.message ?? "The agent run failed" },
-					},
+					part: agentRunFailure(this.#result.message),
 				};
 			default:
 				return { type: ActionType.ChatTurnComplete, turnId: this.turnId, duration };
@@ -532,19 +506,18 @@ export class TurnMapper {
 			return [];
 		}
 		this.#toolCallsByIndex.set(contentIndex, toolCallId);
-		const toolName = delta.toolCall?.name ?? "tool";
-		const args = delta.toolCall?.arguments;
-		const description = describeToolCall(toolName, args, this.#options.workingDirectory);
-		const toolInput = toolInputFor(toolName, args);
-		this.#liveToolCalls.set(toolCallId, describeFinishedToolCall(toolName, args, this.#options.workingDirectory));
+		const { invocationMessage, toolInput, finished } = toolCallDescription(
+			delta.toolCall?.name ?? "tool",
+			delta.toolCall?.arguments,
+			this.#options.workingDirectory,
+		);
+		this.#liveToolCalls.set(toolCallId, finished);
 		return [
 			{
 				type: ActionType.ChatToolCallReady,
 				turnId: this.turnId,
 				toolCallId,
-				// Rendered while the call runs, and the same phrasing the activity
-				// indicator uses, so the two do not describe one call differently.
-				invocationMessage: description,
+				invocationMessage,
 				...(toolInput !== undefined ? { toolInput } : {}),
 				confirmed: ToolCallConfirmationReason.Setting,
 			},
@@ -581,7 +554,7 @@ export class TurnMapper {
 	// ── Turn termination ────────────────────────────────────────────────────
 
 	/** Finalizes the last AHP turn when the owning prompt() settles. */
-	finish(outcome?: TurnOutcome, message?: string): StateAction[] {
+	finish(outcome?: TurnResult["outcome"], message?: string): StateAction[] {
 		if (this.#finished) return [];
 		this.#finished = true;
 		if (outcome) this.#result = outcome === "error" ? { outcome, message } : { outcome };

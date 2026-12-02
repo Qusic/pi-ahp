@@ -160,11 +160,25 @@ const PAST_TENSE_VERBS: Record<string, string> = {
 	Searching: "Searched",
 };
 
-export function describeFinishedToolCall(toolName: string, args: unknown, workingDirectory?: string): string {
-	const description = describeToolCall(toolName, args, workingDirectory);
+function pastTense(description: string): string {
 	const [verb, ...rest] = description.split(" ");
 	const past = verb ? PAST_TENSE_VERBS[verb] : undefined;
 	return past ? [past, ...rest].join(" ") : description;
+}
+
+/** What a tool call shows, the same live or rebuilt from pi's session. */
+export interface ToolCallDescription {
+	/** While the call runs, in the words the activity line uses. */
+	readonly invocationMessage: string;
+	/** What the call is about; see {@link toolInputFor}. */
+	readonly toolInput: string | undefined;
+	/** Once the call has ended. */
+	readonly finished: string;
+}
+
+export function toolCallDescription(toolName: string, args: unknown, workingDirectory?: string): ToolCallDescription {
+	const invocationMessage = describeToolCall(toolName, args, workingDirectory);
+	return { invocationMessage, toolInput: toolInputFor(toolName, args), finished: pastTense(invocationMessage) };
 }
 
 export const THINKING_ACTIVITY = "Thinking";

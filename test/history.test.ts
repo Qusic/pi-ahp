@@ -11,7 +11,7 @@ import {
 	TurnState,
 } from "@microsoft/agent-host-protocol";
 import { CLEAR_ALL_ANCHOR, rebuildHistoryFromSession } from "../src/pi/history.ts";
-import { COMPACTION_NOTICE } from "../src/pi/response-parts.ts";
+import { COMPACTION_NOTICE } from "../src/pi/pi-output.ts";
 import { initialTurnsWindow, loadOlderTurns } from "../src/pi/turn-paging.ts";
 import { must } from "./support/assertions.ts";
 
@@ -230,8 +230,16 @@ describe("rebuilding a user-visible branch", () => {
 		const part = must(turns[0]?.responseParts.find((candidate) => candidate.kind === ResponsePartKind.ToolCall));
 		assert.ok(part.toolCall.status === ToolCallStatus.Completed);
 		assert.deepEqual(
-			{ invocationMessage: part.toolCall.invocationMessage, pastTenseMessage: part.toolCall.pastTenseMessage },
-			{ invocationMessage: "Reading src/notes.txt", pastTenseMessage: "Read src/notes.txt" },
+			{
+				invocationMessage: part.toolCall.invocationMessage,
+				toolInput: part.toolCall.toolInput,
+				pastTenseMessage: part.toolCall.pastTenseMessage,
+			},
+			{
+				invocationMessage: "Reading src/notes.txt",
+				toolInput: `${manager.getCwd()}/src/notes.txt`,
+				pastTenseMessage: "Read src/notes.txt",
+			},
 		);
 		const older = loadOlderTurns(manager, "turn", initialTurnsWindow(turns, 1).nextCursor, 1);
 		assert.deepEqual(older.turns, turns.slice(0, 1));

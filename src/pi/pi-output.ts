@@ -1,12 +1,67 @@
-/** How pi's output reads as AHP response parts, the same live or rebuilt from pi's session. */
+/** How pi's output reads in AHP, the same live or rebuilt from pi's session. */
 
 import {
+	type ErrorResponsePart,
 	ResponsePartKind,
 	type SystemNotificationResponsePart,
 	type ToolCallResult,
 	type ToolResultContent,
 	ToolResultContentType,
+	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
+
+/** Token counts pi reports for one assistant message. */
+export interface PiUsage {
+	readonly input?: number;
+	readonly output?: number;
+	readonly cacheRead?: number;
+}
+
+/** What one of pi's assistant messages used, and the model that answered. */
+export function usageOf(message: {
+	readonly usage?: PiUsage;
+	readonly model?: string;
+	readonly responseModel?: string;
+}): UsageInfo | undefined {
+	const usage = message.usage;
+	if (!usage) {
+		return undefined;
+	}
+	const model = message.responseModel ?? message.model;
+	return {
+		...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
+		...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
+		...(usage.cacheRead !== undefined ? { cacheReadTokens: usage.cacheRead } : {}),
+		...(model ? { model } : {}),
+	};
+}
+
+/** How a turn ended, or how it stands so far. */
+export type TurnResult =
+	| { readonly outcome: "complete" | "cancelled" }
+	| { readonly outcome: "error"; readonly message: string | undefined };
+
+/**
+ * How one of pi's assistant messages leaves its turn, or undefined while it is
+ * still pending. A later attempt in the same turn can still replace it.
+ */
+export function turnResultOf(message: {
+	readonly stopReason?: string;
+	readonly errorMessage?: string | undefined;
+}): TurnResult | undefined {
+	const { stopReason } = message;
+	if (stopReason === "aborted") return { outcome: "cancelled" };
+	if (stopReason === "error") return { outcome: "error", message: message.errorMessage };
+	return stopReason && stopReason !== "pending" ? { outcome: "complete" } : undefined;
+}
+
+/** The part a failed turn ends with. */
+export function agentRunFailure(message: string | undefined): ErrorResponsePart {
+	return {
+		kind: ResponsePartKind.Error,
+		error: { errorType: "agentRunFailed", message: message ?? "The agent run failed" },
+	};
+}
 
 /** Compaction changes the model's context, not the user's visible transcript. */
 export const COMPACTION_NOTICE = "Conversation compacted. Earlier messages remain available in history.";

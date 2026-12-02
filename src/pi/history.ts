@@ -31,8 +31,18 @@ import {
 	TurnState,
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
-import { describeFinishedToolCall, describeToolCall, toolInputFor } from "./activity.ts";
-import { COMPACTION_NOTICE, compactionNotification, reasoningSeparator, toolCallResult } from "./response-parts.ts";
+import { toolCallDescription } from "./activity.ts";
+import {
+	agentRunFailure,
+	COMPACTION_NOTICE,
+	compactionNotification,
+	type PiUsage,
+	reasoningSeparator,
+	type TurnResult,
+	toolCallResult,
+	turnResultOf,
+	usageOf,
+} from "./pi-output.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
 interface ContentBlock {
@@ -51,7 +61,7 @@ interface StoredMessage {
 	readonly isError?: boolean;
 	readonly stopReason?: string;
 	readonly errorMessage?: string;
-	readonly usage?: { input?: number; output?: number; cacheRead?: number };
+	readonly usage?: PiUsage;
 	readonly model?: string;
 	readonly responseModel?: string;
 	readonly command?: string;
@@ -63,20 +73,6 @@ function blocksOf(message: StoredMessage): ContentBlock[] {
 		return [{ type: "text", text: message.content }];
 	}
 	return Array.isArray(message.content) ? message.content : [];
-}
-
-function toUsage(message: StoredMessage): UsageInfo | undefined {
-	const usage = message.usage;
-	if (!usage) {
-		return undefined;
-	}
-	const model = message.responseModel ?? message.model;
-	return {
-		...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
-		...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
-		...(usage.cacheRead !== undefined ? { cacheReadTokens: usage.cacheRead } : {}),
-		...(model ? { model } : {}),
-	};
 }
 
 /** Milliseconds between two of pi's entry timestamps. */
@@ -104,9 +100,11 @@ function settleToolCalls(parts: readonly ResponsePart[]): ResponsePart[] {
 	});
 }
 
-type StoredTurnResult =
-	| { readonly state: TurnState.Complete | TurnState.Cancelled }
-	| { readonly state: TurnState.Error; readonly message: string | undefined };
+const TURN_STATES = {
+	complete: TurnState.Complete,
+	cancelled: TurnState.Cancelled,
+	error: TurnState.Error,
+} as const satisfies Record<TurnResult["outcome"], TurnState>;
 
 /** A turn under construction, before its tool results have been matched up. */
 interface PendingTurn {
@@ -117,7 +115,7 @@ interface PendingTurn {
 	/** Pi entries in this turn that a later context edit may target. */
 	readonly entryIds: Set<string>;
 	usage: UsageInfo | undefined;
-	result: StoredTurnResult;
+	result: TurnResult;
 	/** Last non-user entry belonging to this turn; a user entry is not an inclusive anchor. */
 	anchor: string | undefined;
 	/** When pi stored the agent's last message in this turn, an assistant reply or a tool result. */
@@ -181,18 +179,9 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 			id: current.id,
 			startedAt: current.startedAt,
 			message: current.message,
-			responseParts:
-				result.state === TurnState.Error
-					? [
-							...parts,
-							{
-								kind: ResponsePartKind.Error,
-								error: { errorType: "agentRunFailed", message: result.message ?? "The agent run failed" },
-							},
-						]
-					: parts,
+			responseParts: result.outcome === "error" ? [...parts, agentRunFailure(result.message)] : parts,
 			usage: current.usage,
-			state: result.state,
+			state: TURN_STATES[result.outcome],
 			// pi stamps each entry as it stores it, so the turn ran until the agent's
 			// last message. A compaction or `!command` kept with the turn may have come
 			// much later, so neither extends it.
@@ -211,7 +200,7 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 			parts: [],
 			entryIds: new Set([entry.id]),
 			usage: undefined,
-			result: { state: TurnState.Complete },
+			result: { outcome: "complete" },
 			anchor: undefined,
 			endedAt: undefined,
 			reasoning: undefined,
@@ -294,11 +283,12 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 					} else if (block.type === "toolCall" && block.id) {
 						turn.reasoning = undefined;
 						const toolName = block.name ?? "tool";
-						const toolInput = toolInputFor(toolName, block.arguments);
-						toolCallParts.set(block.id, {
-							index: turn.parts.length,
-							finished: describeFinishedToolCall(toolName, block.arguments, options.workingDirectory),
-						});
+						const { invocationMessage, toolInput, finished } = toolCallDescription(
+							toolName,
+							block.arguments,
+							options.workingDirectory,
+						);
+						toolCallParts.set(block.id, { index: turn.parts.length, finished });
 						turn.parts.push({
 							kind: ResponsePartKind.ToolCall,
 							toolCall: {
@@ -306,7 +296,7 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 								toolCallId: block.id,
 								toolName,
 								displayName: toolName,
-								invocationMessage: describeToolCall(toolName, block.arguments, options.workingDirectory),
+								invocationMessage,
 								...(toolInput !== undefined ? { toolInput } : {}),
 								confirmed: ToolCallConfirmationReason.Setting,
 							},
@@ -314,16 +304,10 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 					}
 					index += 1;
 				}
-				turn.usage = toUsage(message) ?? turn.usage;
+				turn.usage = usageOf(message) ?? turn.usage;
 				// A failed attempt is provisional: a later assistant response in
 				// this user turn can recover, just as it does in the live mapper.
-				if (message.stopReason === "aborted") {
-					turn.result = { state: TurnState.Cancelled };
-				} else if (message.stopReason === "error") {
-					turn.result = { state: TurnState.Error, message: message.errorMessage };
-				} else if (message.stopReason && message.stopReason !== "pending") {
-					turn.result = { state: TurnState.Complete };
-				}
+				turn.result = turnResultOf(message) ?? turn.result;
 				turn.anchor = entry.id;
 				turn.endedAt = entry.timestamp;
 				break;
