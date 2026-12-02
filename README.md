@@ -88,9 +88,9 @@ With notification permission and per-host consent, Agent Console can notify you 
 
 ## AHP support
 
-The following is a high-level mapping to the [official AHP specification](https://microsoft.github.io/agent-host-protocol/specification/overview).
+Implements AHP **1.1** and accepts clients that offer protocol version 1.x or 0.9.x.
 
-Currently supported protocol versions: **1.0.0 and 0.9.0**
+The following is a high-level mapping to the [official AHP specification](https://microsoft.github.io/agent-host-protocol/specification/overview).
 
 🟢 Supported · 🟡 Planned · 🔴 Out of scope
 
@@ -115,7 +115,7 @@ Currently supported protocol versions: **1.0.0 and 0.9.0**
 | Elicitation                              |   🔴   | pi extension dialogs are not persisted as turn input                                |
 | Tool input and result confirmation       |   🔴   | pi has no built-in permission policy                                                |
 | Errored-turn resume                      |   🔴   | pi cannot reopen a finalized turn                                                   |
-| MCP lifecycle and Apps                   |   🔴   | pi has no built-in MCP runtime; extension implementations are opaque                |
+| MCP lifecycle and Apps                   |   🔴   | pi's MCP support does not expose enough to hosts                                    |
 | Annotations                              |   🔴   | There is no corresponding pi session state                                          |
 | Automations and automation runs          |   🔴   | pi has no scheduler or automation-run model                                         |
 | AHP protected-resource authentication    |   🔴   | pi manages model-provider credentials itself                                        |
