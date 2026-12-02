@@ -64,7 +64,6 @@ export interface GitChangesBackend {
 		kind: PiChangesetKind,
 		signal?: AbortSignal,
 	): Promise<ChangesetFile[]>;
-	pathForBlob(workspace: GitWorkspace, blob: GitBlobRef): string | undefined;
 	readBlob(workspace: GitWorkspace, blob: GitBlobRef, signal?: AbortSignal): Promise<Buffer>;
 }
 
@@ -509,13 +508,9 @@ export class GitChanges implements GitChangesBackend {
 		return this.#toFiles(workspace, sessionId, "uncommitted", changes);
 	}
 
-	pathForBlob(workspace: GitWorkspace, blob: GitBlobRef): string | undefined {
-		const absolute = gitPathToAbsolute(workspace.repositoryRoot, blob.path);
-		return absolute && isWithin(workspace.cwd, absolute) ? absolute : undefined;
-	}
-
 	async readBlob(workspace: GitWorkspace, blob: GitBlobRef, signal?: AbortSignal): Promise<Buffer> {
-		if (!validOid(blob.oid) || !this.pathForBlob(workspace, blob)) {
+		const path = gitPathToAbsolute(workspace.repositoryRoot, blob.path);
+		if (!validOid(blob.oid) || !path || !isWithin(workspace.cwd, path)) {
 			throw new GitCommandError("invalid git blob reference");
 		}
 		const output = await runGit(workspace.repositoryRoot, ["cat-file", "blob", blob.oid], signal ? { signal } : {});

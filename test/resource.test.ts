@@ -45,11 +45,11 @@ interface Fixture {
 	workspace: string;
 }
 
-async function startFixture(roots?: readonly string[]): Promise<Fixture> {
+async function startFixture(): Promise<Fixture> {
 	const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-resource-"));
 	const host = new AhpHost();
 	installRootChannel(host, []);
-	host.serve({ resources: new ResourceService(roots ? { roots } : {}) });
+	host.serve({ resources: new ResourceService() });
 
 	const server = await serveWebSocket(host, { host: "127.0.0.1", port: 0 });
 	const client = new AhpClient(await WebSocketTransport.connect(`ws://127.0.0.1:${server.port}`));
@@ -70,6 +70,7 @@ describe("resource operations", () => {
 		mkdirSync(join(fixture.workspace, "nested"));
 		writeFileSync(join(fixture.workspace, "nested", "inner.md"), "# Inner\n");
 		symlinkSync(join(fixture.workspace, "nested"), join(fixture.workspace, "nested-link"), "dir");
+		symlinkSync(join(fixture.workspace, "missing"), join(fixture.workspace, "dangling-link"));
 		writeFileSync(join(fixture.workspace, "blob.bin"), Buffer.from([0, 1, 2]));
 		writeFileSync(join(fixture.workspace, "image.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 	});
@@ -134,6 +135,8 @@ describe("resource operations", () => {
 		assert.equal(result.entries[0]?.name, "nested");
 		assert.ok(result.entries.some((entry) => entry.name === "note.txt" && entry.type === "file"));
 		assert.ok(result.entries.some((entry) => entry.name === "nested-link" && entry.type === "directory"));
+		// A dangling link must not fail the whole listing.
+		assert.ok(result.entries.some((entry) => entry.name === "dangling-link" && entry.type === "file"));
 		assertValid("commands", "ResourceListResult", result);
 	});
 
@@ -406,94 +409,5 @@ describe("resource operations", () => {
 		// The host keeps no per-resource grants; a client that reached this
 		// endpoint can already start a session and run commands.
 		assert.deepEqual(await fixture.client.resourceRequest({ uri: uri(fixture.workspace), read: true }), {});
-	});
-});
-
-describe("resource roots", () => {
-	let fixture: Fixture;
-	let root: string;
-	let outside: string;
-
-	before(async () => {
-		root = mkdtempSync(join(tmpdir(), "pi-ahp-root-"));
-		writeFileSync(join(root, "inside.txt"), "INSIDE\n");
-		outside = mkdtempSync(join(tmpdir(), "pi-ahp-outside-"));
-		writeFileSync(join(outside, "secret.txt"), "TOP SECRET\n");
-		fixture = await startFixture([root]);
-	});
-
-	after(async () => {
-		await fixture.client.shutdown();
-		await fixture.server.close();
-		rmSync(root, { recursive: true, force: true });
-		rmSync(outside, { recursive: true, force: true });
-	});
-
-	it("allows paths inside a configured root after canonicalization", async () => {
-		const result = await fixture.client.resourceRead({ uri: uri(join(root, "inside.txt")) });
-		assert.equal(result.data, "INSIDE\n");
-	});
-
-	it("denies paths outside the configured roots, including prefix lookalikes", async () => {
-		await expectRpcError(fixture.client.resourceRead({ uri: uri(join(outside, "secret.txt")) }), -32009);
-
-		const lookalike = `${root}-other`;
-		mkdirSync(lookalike);
-		writeFileSync(join(lookalike, "secret.txt"), "PREFIX ESCAPE\n");
-		try {
-			await expectRpcError(fixture.client.resourceRead({ uri: uri(join(lookalike, "secret.txt")) }), -32009);
-		} finally {
-			rmSync(lookalike, { recursive: true, force: true });
-		}
-	});
-});
-
-describe("resource roots — symlink escape", () => {
-	it("resolves symlinks before checking the allowlist", async () => {
-		const root = mkdtempSync(join(tmpdir(), "pi-ahp-symroot-"));
-		const outside = mkdtempSync(join(tmpdir(), "pi-ahp-symout-"));
-		try {
-			const danglingTarget = join(outside, "created-through-link.txt");
-			writeFileSync(join(outside, "secret.txt"), "TOP SECRET\n");
-			mkdirSync(join(outside, "secret-directory"));
-			symlinkSync(join(outside, "secret.txt"), join(root, "link.txt"));
-			symlinkSync(join(outside, "secret-directory"), join(root, "directory-link"), "dir");
-			symlinkSync(danglingTarget, join(root, "dangling-link.txt"));
-
-			const host = new AhpHost();
-			installRootChannel(host, []);
-			host.serve({ resources: new ResourceService({ roots: [root] }) });
-			const server = await serveWebSocket(host, { host: "127.0.0.1", port: 0 });
-			const client = new AhpClient(await WebSocketTransport.connect(`ws://127.0.0.1:${server.port}`));
-			client.connect();
-			await client.initialize({ clientId: "symlink-client", protocolVersions: SUPPORTED_PROTOCOL_VERSIONS });
-
-			try {
-				const listed = await client.resourceList({ uri: uri(root) });
-				assert.ok(listed.entries.some((entry) => entry.name === "directory-link" && entry.type === "file"));
-
-				await expectRpcError(
-					client.resourceRead({ uri: uri(join(root, "link.txt")) }),
-					-32009,
-					"a symlink out of the root must not be readable",
-				);
-				await expectRpcError(
-					client.resourceWrite({
-						uri: uri(join(root, "dangling-link.txt")),
-						data: "escaped",
-						encoding: ContentEncoding.Utf8,
-					}),
-					-32009,
-					"a dangling symlink must not create a file outside the root",
-				);
-				assert.equal(existsSync(danglingTarget), false);
-			} finally {
-				await client.shutdown();
-				await server.close();
-			}
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-			rmSync(outside, { recursive: true, force: true });
-		}
 	});
 });

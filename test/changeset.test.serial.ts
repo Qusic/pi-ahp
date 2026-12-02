@@ -294,7 +294,13 @@ describe("Git changesets", () => {
 			const state = built.host.store.get(session) as SessionState;
 			const channel = must(state.changesets?.find(({ changeKind }) => changeKind === "uncommitted")).uriTemplate;
 			await client.subscribe(channel);
-			assert.deepEqual((await readyState(client, built.host, channel)).files.map(fileName), ["inside.txt"]);
+			const { files } = await readyState(client, built.host, channel);
+			assert.deepEqual(files.map(fileName), ["inside.txt"]);
+			// A blob reference must name a file in the session's working directory.
+			const forged = new URL(must(files[0]?.edit.before).content.uri);
+			const reference = JSON.parse(Buffer.from(forged.search.slice(1), "base64url").toString("utf8"));
+			forged.search = Buffer.from(JSON.stringify({ ...reference, path: "sibling/outside.txt" })).toString("base64url");
+			await expectRpcError(client.resourceRead({ uri: forged.toString() }), AhpErrorCodes.NotFound);
 			await client.request("disposeSession", { channel: session });
 		} finally {
 			rmSync(scopedDirectory, { recursive: true, force: true });

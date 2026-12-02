@@ -2,7 +2,6 @@
 
 import { isUtf8 } from "node:buffer";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
 	ActionType,
@@ -37,7 +36,6 @@ export interface ChangesetServiceOptions {
 	readonly hydrateSession: (sessionId: string) => Promise<ChangesetSession | undefined>;
 	readonly onSessionAvailable?: (listener: (session: ChangesetSession) => void) => () => void;
 	readonly onSessionDeletionCommitted?: (listener: (sessionId: string) => Promise<void>) => () => void;
-	readonly authorizeResource?: (uri: URI) => Promise<void>;
 	readonly git?: GitChangesBackend;
 	readonly parcelPool?: ParcelWatchPool;
 	/** Chokidar factory for narrow Git metadata targets. */
@@ -261,9 +259,6 @@ export class ChangesetService implements ChannelHydrator {
 		await this.attach(session);
 		const workspace = this.#entries.get(blob.sessionId)?.workspace;
 		if (!workspace) throw ProtocolError.notFound(params.uri);
-		const blobPath = this.#git.pathForBlob(workspace, blob);
-		if (!blobPath) throw ProtocolError.notFound(params.uri);
-		await this.#options.authorizeResource?.(pathToFileURL(blobPath).toString());
 		let buffer: Buffer;
 		try {
 			buffer = await this.#git.readBlob(workspace, blob);
@@ -342,7 +337,7 @@ export class ChangesetService implements ChannelHydrator {
 
 	async #doProbe(entry: SessionEntry, signal: AbortSignal): Promise<void> {
 		try {
-			const workspace = await this.#inspectWorkspace(entry, signal);
+			const workspace = await this.#git.inspect(entry.session.workingDirectory, signal);
 			if (this.#entries.get(entry.session.sessionId) !== entry || entry.suspended || this.#disposed) return;
 			entry.workspace = workspace;
 			this.#applyCatalogue(entry);
@@ -410,7 +405,7 @@ export class ChangesetService implements ChannelHydrator {
 		try {
 			let workspace: GitWorkspace | undefined;
 			try {
-				workspace = await this.#inspectWorkspace(entry, abort.signal);
+				workspace = await this.#git.inspect(entry.session.workingDirectory, abort.signal);
 			} catch (error) {
 				if (abort.signal.aborted) return;
 				this.#publishError(entry, error);
@@ -490,11 +485,6 @@ export class ChangesetService implements ChannelHydrator {
 				});
 			}
 		}
-	}
-
-	async #inspectWorkspace(entry: SessionEntry, signal?: AbortSignal): Promise<GitWorkspace | undefined> {
-		await this.#options.authorizeResource?.(pathToFileURL(entry.session.workingDirectory).toString());
-		return this.#git.inspect(entry.session.workingDirectory, signal);
 	}
 
 	#canPublish(entry: SessionEntry, abort: AbortController): boolean {

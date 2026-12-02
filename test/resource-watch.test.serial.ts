@@ -15,8 +15,9 @@ import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 import { FSWatcher } from "chokidar";
 import { installRootChannel } from "../src/channels/root.ts";
 import { AhpHost } from "../src/core/host.ts";
-import { ResourcePathPolicy } from "../src/pi/resource-paths.ts";
+import { ParcelWatchPool } from "../src/pi/parcel-watch-pool.ts";
 import { ResourceWatchService } from "../src/pi/resource-watch.ts";
+import type { FileWatchSource } from "../src/pi/watch-source.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
 import { expectRpcError } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
@@ -32,12 +33,11 @@ async function connectClient(server: RunningServer, clientId = "watch-client"): 
 	return client;
 }
 
-async function startFixture(options: { graceMs?: number; restrictToWorkspace?: boolean } = {}) {
+async function startFixture(options: { graceMs?: number } = {}) {
 	const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-watch-"));
 	const host = new AhpHost();
 	installRootChannel(host, []);
 	const watches = new ResourceWatchService(host, {
-		pathPolicy: new ResourcePathPolicy(options.restrictToWorkspace ? [workspace] : []),
 		// Ordinary integration cases use production grace, not lifetime-test timing.
 		...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
 		debounceMs: 20,
@@ -317,9 +317,9 @@ describe("resource watch", () => {
 	});
 });
 
-describe("resource watch — roots", () => {
-	it("maps a permitted directory symlink back to the requested URI", async () => {
-		const fixture = await startFixture({ restrictToWorkspace: true });
+describe("resource watch — symlinks", () => {
+	it("maps a directory symlink back to the requested URI", async () => {
+		const fixture = await startFixture();
 		try {
 			const target = join(fixture.workspace, "target");
 			const link = join(fixture.workspace, "link");
@@ -337,23 +337,6 @@ describe("resource watch — roots", () => {
 			await expectChange(events, aliasedChild, ResourceChangeType.Updated, beforeUpdate);
 		} finally {
 			await fixture.close();
-		}
-	});
-
-	it("uses the same root and symlink policy as resource operations", async () => {
-		const fixture = await startFixture({ restrictToWorkspace: true });
-		const outside = mkdtempSync(join(tmpdir(), "pi-ahp-watch-outside-"));
-		try {
-			const inside = await fixture.client.createResourceWatch({ uri: uri(fixture.workspace) });
-			assert.match(inside.channel, /^ahp-resource-watch:\//);
-			await expectRpcError(fixture.client.createResourceWatch({ uri: uri(outside) }), -32009);
-			const link = join(fixture.workspace, "escape");
-			symlinkSync(outside, link, "dir");
-			await expectRpcError(fixture.client.createResourceWatch({ uri: uri(link) }), -32009);
-			assert.equal(fixture.watches.activeCount, 1);
-		} finally {
-			await fixture.close();
-			rmSync(outside, { recursive: true, force: true });
 		}
 	});
 });
@@ -524,21 +507,20 @@ describe("resource watch — lifetime", { timeout: 10_000 }, () => {
 		}
 	});
 
-	it("waits for a blocked creation to settle before completing shutdown", async (t) => {
+	it("waits for a blocked creation to settle before completing shutdown", async () => {
 		const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-watch-shutdown-"));
-		const policy = new ResourcePathPolicy();
 		const entered = Promise.withResolvers<void>();
 		const gate = Promise.withResolvers<void>();
-		const pathFor = policy.pathFor.bind(policy);
-		t.mock.method(policy, "pathFor", async (value: unknown) => {
-			const path = await pathFor(value);
+		const source: FileWatchSource = { onChange() {}, onError() {}, close: async () => {} };
+		// Hold a recursive watch while its native subscription opens.
+		const parcelPool = new ParcelWatchPool(async () => {
 			entered.resolve();
 			await gate.promise;
-			return path;
+			return source;
 		});
-		const service = new ResourceWatchService(new AhpHost(), { pathPolicy: policy });
+		const service = new ResourceWatchService(new AhpHost(), { parcelPool });
 		try {
-			const creating = service.create({ channel: "ahp-root://", uri: uri(workspace) });
+			const creating = service.create({ channel: "ahp-root://", uri: uri(workspace), recursive: true });
 			const rejected = assert.rejects(creating, /disposed/);
 			await entered.promise;
 			let finished = false;

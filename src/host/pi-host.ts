@@ -17,7 +17,6 @@ import type { MetadataStore } from "../pi/metadata-store.ts";
 import { buildAgentInfo, modelSelectionId, THINKING_CONFIG_KEY } from "../pi/models.ts";
 import { ParcelWatchPool } from "../pi/parcel-watch-pool.ts";
 import { readProjectTrust } from "../pi/project-trust.ts";
-import { ResourcePathPolicy } from "../pi/resource-paths.ts";
 import { ResourceService } from "../pi/resource-service.ts";
 import { ResourceWatchService } from "../pi/resource-watch.ts";
 import type { PiSessionCatalogue } from "../pi/session-catalogue.ts";
@@ -42,11 +41,6 @@ export interface PiHostOptions extends HostOptions {
 	readonly sessionStorage: PiSessionStorage;
 	/** Explicit AHP sidecar, separate from Pi's session corpus. */
 	readonly metadata: MetadataStore;
-	/**
-	 * Directories the resource commands and watches may reach. Empty means
-	 * unrestricted. See `src/pi/resource-paths.ts` for why that is the default.
-	 */
-	readonly resourceRoots?: readonly string[];
 }
 
 export interface PiHost {
@@ -112,10 +106,8 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 			: undefined;
 
 	const catalogue = options.sessionStorage.catalogue;
-	const resourcePaths = new ResourcePathPolicy(options.resourceRoots);
 	const parcelPool = new ParcelWatchPool();
 	const watches = new ResourceWatchService(host, {
-		pathPolicy: resourcePaths,
 		parcelPool,
 		...(options.log ? { log: options.log } : {}),
 	});
@@ -166,14 +158,10 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		},
 		onSessionAvailable: (listener) => sessions.onSessionAvailable(listener),
 		onSessionDeletionCommitted: (listener) => sessions.onSessionDeletionCommitted(listener),
-		authorizeResource: async (uri) => {
-			await resourcePaths.pathFor(uri);
-		},
 		parcelPool,
 		...(options.log ? { log: options.log } : {}),
 	});
 	const resources = new ResourceService({
-		pathPolicy: resourcePaths,
 		readVirtual: (params) => changesets.readResource(params),
 	});
 	const registrations = new WebhookRegistrationService(options.metadata);

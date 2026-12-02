@@ -48,24 +48,12 @@ import {
 	type ResourceWriteParams,
 } from "@microsoft/agent-host-protocol";
 import mime from "mime";
+import { resourceUriToPath } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
-import { ResourcePathPolicy } from "./resource-paths.ts";
 
 export interface ResourceServiceOptions {
 	/** Resolves host-owned virtual content references before filesystem routing. */
 	readonly readVirtual?: (params: ResourceReadParams) => Promise<ResourceReadResult | undefined>;
-	/**
-	 * Directories a client may reach, as filesystem paths.
-	 *
-	 * Empty (the default) means unrestricted, which is honest rather than lax: a
-	 * client that can reach this endpoint can already start a session and run
-	 * shell commands, so a filesystem allowlist
-	 * on its own is not a security boundary. Configured roots must already exist;
-	 * they are canonicalized once so later symlink changes cannot retarget them.
-	 */
-	readonly roots?: readonly string[];
-	/** Shared with resource watches when both surfaces use the same policy. */
-	readonly pathPolicy?: ResourcePathPolicy;
 }
 
 function isUtf8Text(data: Buffer): boolean {
@@ -107,12 +95,10 @@ function translate(error: unknown, uri: string): ProtocolError {
 }
 
 export class ResourceService {
-	readonly #paths: ResourcePathPolicy;
 	readonly #readVirtual: ResourceServiceOptions["readVirtual"];
 	readonly #writeTails = new Map<string, Promise<void>>();
 
 	constructor(options: ResourceServiceOptions = {}) {
-		this.#paths = options.pathPolicy ?? new ResourcePathPolicy(options.roots);
 		this.#readVirtual = options.readVirtual;
 	}
 
@@ -121,7 +107,7 @@ export class ResourceService {
 	async read(params: ResourceReadParams): Promise<ResourceReadResult> {
 		const virtual = typeof params?.uri === "string" ? await this.#readVirtual?.(params) : undefined;
 		if (virtual) return virtual;
-		const path = await this.#paths.pathFor(params.uri);
+		const path = resourceUriToPath(params.uri);
 		try {
 			const buffer = await readFile(path);
 			// Never claim UTF-8 when decoding would replace invalid bytes. Unknown
@@ -141,7 +127,7 @@ export class ResourceService {
 	}
 
 	async write(params: ResourceWriteParams): Promise<Record<string, never>> {
-		const path = await this.#paths.pathFor(params.uri);
+		const path = resourceUriToPath(params.uri);
 		if (params.encoding !== ContentEncoding.Base64 && params.encoding !== ContentEncoding.Utf8) {
 			throw ProtocolError.invalidParams(`Unsupported content encoding: ${params.encoding}`);
 		}
@@ -227,7 +213,7 @@ export class ResourceService {
 	}
 
 	async list(uri: string): Promise<ResourceListResult> {
-		const path = await this.#paths.pathFor(uri);
+		const path = resourceUriToPath(uri);
 		try {
 			const found = await readdir(path, { withFileTypes: true });
 			const entries: DirectoryEntry[] = await Promise.all(
@@ -247,17 +233,16 @@ export class ResourceService {
 		if (!entry.isSymbolicLink()) return entry.isDirectory();
 		const path = join(parent, entry.name);
 		try {
-			await this.#paths.pathFor(pathToFileURL(path).toString());
 			return (await stat(path)).isDirectory();
 		} catch {
-			// DirectoryEntry has no symlink kind; an unresolved or forbidden link is
-			// safest as a non-navigable file entry.
+			// DirectoryEntry has no symlink kind; an unresolved link is safest as a
+			// non-navigable file entry.
 			return false;
 		}
 	}
 
 	async resolve(params: ResourceResolveParams): Promise<ResourceResolveResult> {
-		const path = await this.#paths.pathFor(params.uri);
+		const path = resourceUriToPath(params.uri);
 		const followSymlinks = params.followSymlinks ?? true;
 		try {
 			const stats = followSymlinks ? await stat(path) : await lstat(path);
@@ -284,7 +269,7 @@ export class ResourceService {
 	}
 
 	async mkdir(params: ResourceMkdirParams): Promise<Record<string, never>> {
-		const path = await this.#paths.pathFor(params.uri);
+		const path = resourceUriToPath(params.uri);
 		try {
 			await mkdir(path, { recursive: true });
 			return {};
@@ -294,7 +279,7 @@ export class ResourceService {
 	}
 
 	async delete(params: ResourceDeleteParams): Promise<Record<string, never>> {
-		const path = await this.#paths.pathFor(params.uri);
+		const path = resourceUriToPath(params.uri);
 		try {
 			const stats = await lstat(path);
 			if (stats.isDirectory() && !params.recursive) {
@@ -311,8 +296,8 @@ export class ResourceService {
 	}
 
 	async move(params: ResourceMoveParams): Promise<Record<string, never>> {
-		const source = await this.#paths.pathFor(params.source);
-		const destination = await this.#paths.pathFor(params.destination);
+		const source = resourceUriToPath(params.source);
+		const destination = resourceUriToPath(params.destination);
 		await this.#guardDestination(destination, params.destination, params.failIfExists);
 		try {
 			await rename(source, destination);
@@ -323,8 +308,8 @@ export class ResourceService {
 	}
 
 	async copy(params: ResourceCopyParams): Promise<Record<string, never>> {
-		const source = await this.#paths.pathFor(params.source);
-		const destination = await this.#paths.pathFor(params.destination);
+		const source = resourceUriToPath(params.source);
+		const destination = resourceUriToPath(params.destination);
 		await this.#guardDestination(destination, params.destination, params.failIfExists);
 		try {
 			const stats = await lstat(source);

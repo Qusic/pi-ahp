@@ -29,16 +29,14 @@ import {
 
 import { RESOURCE_WATCH_SCHEME } from "../core/channels.ts";
 import type { AhpHost } from "../core/host.ts";
+import { resourceUriToPath } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import { openChokidarWatchSource } from "./chokidar-watch-source.ts";
 import { ParcelWatchPool } from "./parcel-watch-pool.ts";
-import { ResourcePathPolicy } from "./resource-paths.ts";
 import { isExcluded, matchesPatterns, mergeChange, relativeWatchPath } from "./resource-watch-policy.ts";
 import type { FileWatchSource } from "./watch-source.ts";
 
 export interface ResourceWatchOptions {
-	/** Shared access policy for the request/response and watch resource surfaces. */
-	readonly pathPolicy?: ResourcePathPolicy;
 	/** Shared native recursive subscriptions for watches on the same canonical root. */
 	readonly parcelPool?: ParcelWatchPool;
 	/** How long an unsubscribed watch remains available for reconnect. */
@@ -114,7 +112,6 @@ function readPatterns(value: unknown, name: string): string[] {
 export class ResourceWatchService {
 	readonly #host: AhpHost;
 	readonly #options: ResourceWatchOptions;
-	readonly #paths: ResourcePathPolicy;
 	readonly #watches = new Map<URI, ActiveWatch>();
 	readonly #parcelPool: ParcelWatchPool;
 	readonly #unhook: () => void;
@@ -126,7 +123,6 @@ export class ResourceWatchService {
 	constructor(host: AhpHost, options: ResourceWatchOptions = {}) {
 		this.#host = host;
 		this.#options = options;
-		this.#paths = options.pathPolicy ?? new ResourcePathPolicy();
 		this.#parcelPool = options.parcelPool ?? new ParcelWatchPool();
 		this.#unhook = host.onSubscriberCountChanged((channel, count) => {
 			this.#onSubscriberCount(channel, count);
@@ -171,7 +167,7 @@ export class ResourceWatchService {
 		const recursive = params.recursive ?? false;
 		const excludes = readPatterns(params.excludes, "excludes");
 		const includes = readPatterns(params.includes, "includes");
-		const resourceRoot = await this.#paths.pathFor(uri);
+		const resourceRoot = resourceUriToPath(uri);
 
 		let directory: boolean;
 		let watchedRoot: string;
@@ -182,8 +178,7 @@ export class ResourceWatchService {
 				throw ProtocolError.invalidParams(`Cannot watch a file recursively: ${uri}`);
 			}
 			// Watch the stable target but map events back to the URI spelling the
-			// client supplied. This makes a directory symlink usable without letting
-			// recursive watches follow further symlinks out of the permitted tree.
+			// client supplied, so a directory symlink can be watched.
 			watchedRoot = await realpath(resourceRoot);
 		} catch (error) {
 			throw watchError(error, uri);

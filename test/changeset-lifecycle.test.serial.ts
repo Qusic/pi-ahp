@@ -153,10 +153,6 @@ class ControlledGit implements GitChangesBackend {
 		return [{ id: uri, edit: { after: { uri, content: { uri } }, diff: { added: version, removed: 0 } } }];
 	}
 
-	pathForBlob(): string | undefined {
-		return undefined;
-	}
-
 	async readBlob(_workspace: GitWorkspace, _blob: GitBlobRef): Promise<Buffer> {
 		throw new Error("not used");
 	}
