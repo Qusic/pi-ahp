@@ -88,38 +88,63 @@ export interface TurnMapperOptions {
 	readonly takeSteering?: () => PendingMessage | undefined;
 }
 
+/** One assistant message as it streams. Its content indices start again at 0. */
+interface MessageInFlight {
+	/** Part ids of its text and reasoning blocks, keyed by contentIndex. */
+	readonly parts: Map<number, string>;
+	/** contentIndex → toolCallId, for correlating streaming deltas. */
+	readonly toolCalls: Map<number, string>;
+	/** Its streaming error, not an earlier attempt's. */
+	errorMessage: string | undefined;
+}
+
+/** One AHP turn: the prompt's own, or one an injected message starts. */
+interface TurnInFlight {
+	readonly id: string;
+	readonly startedAt: number;
+	/** Which assistant message we are on, 0-based, across the whole turn. */
+	messageOrdinal: number;
+	message: MessageInFlight;
+	/** Reasoning still running; it can span blocks and messages. */
+	reasoning: ReasoningRun | undefined;
+	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
+	readonly liveToolCalls: Map<string, string>;
+	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
+	result: TurnResult;
+}
+
+function messageInFlight(): MessageInFlight {
+	return { parts: new Map(), toolCalls: new Map(), errorMessage: undefined };
+}
+
+function turnInFlight(id: string, startedAt: number): TurnInFlight {
+	return {
+		id,
+		startedAt,
+		messageOrdinal: -1,
+		message: messageInFlight(),
+		reasoning: undefined,
+		liveToolCalls: new Map(),
+		result: { outcome: "complete" },
+	};
+}
+
 /**
  * Maps one `prompt()` into AHP turns: usually one, more when pi injects
  * steering.
  *
  * A mapper is created when the prompt starts and discarded once it settles;
- * all per-prompt identity (the current turn, message ordinal, open parts, live
- * tool calls) lives here rather than on the host.
+ * all per-prompt identity, such as the turn and message in flight, lives here
+ * rather than on the host.
  */
 export class TurnMapper {
-	/** The turn currently being mapped. Changes when a message is injected mid-run. */
-	#turnId: string;
 	/** Id of the turn this mapper was created for, used to derive successors. */
 	readonly #rootTurnId: string;
-	#turnStartedAt: number;
 	#injectedCount = 0;
-
-	/** Which assistant message we are on, 0-based, across the whole turn. */
-	#messageOrdinal = -1;
+	/** The turn being mapped. A message injected mid-run starts another. */
+	#turn: TurnInFlight;
 	/** Nothing has streamed yet, so a user message is the run's own prompt. */
 	#awaitingPrompt = true;
-	/** Part ids of the *current* assistant message's text and reasoning blocks, keyed by contentIndex. */
-	#parts = new Map<number, string>();
-	/** Reasoning still running in this turn; it can span blocks and messages. */
-	#reasoning: ReasoningRun | undefined;
-	/** contentIndex → toolCallId, for correlating streaming deltas. */
-	#toolCallsByIndex = new Map<number, string>();
-	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
-	readonly #liveToolCalls = new Map<string, string>();
-	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
-	#result: TurnResult = { outcome: "complete" };
-	/** Streaming error for the current assistant message, not an earlier retry. */
-	#attemptErrorMessage: string | undefined;
 	#finished = false;
 
 	readonly #options: TurnMapperOptions;
@@ -127,14 +152,13 @@ export class TurnMapper {
 	#activity: string | undefined;
 
 	constructor(turnId: string, startedAt: number = Date.now(), options: TurnMapperOptions = {}) {
-		this.#turnId = turnId;
 		this.#rootTurnId = turnId;
-		this.#turnStartedAt = startedAt;
+		this.#turn = turnInFlight(turnId, startedAt);
 		this.#options = options;
 	}
 
 	get turnId(): string {
-		return this.#turnId;
+		return this.#turn.id;
 	}
 
 	/** Translates one pi event into zero or more chat actions. */
@@ -193,12 +217,8 @@ export class TurnMapper {
 			return [];
 		}
 		this.#awaitingPrompt = false;
-		// A new assistant message restarts contentIndex at 0, so the part map
-		// must not leak across messages.
-		this.#messageOrdinal += 1;
-		this.#parts = new Map();
-		this.#toolCallsByIndex = new Map();
-		this.#attemptErrorMessage = undefined;
+		this.#turn.messageOrdinal += 1;
+		this.#turn.message = messageInFlight();
 		return [];
 	}
 
@@ -222,17 +242,13 @@ export class TurnMapper {
 			return [];
 		}
 
-		// The completed assistant message is authoritative for this attempt.
-		// Failed retries stay visible as parts, but a later successful attempt
-		// replaces their provisional turn outcome. Pi's real message_end always
-		// has a terminal stopReason; missing/pending reasons leave the delta
-		// fallback intact.
+		// An error without a message of its own takes the one this attempt
+		// streamed; without a final stopReason, the stream's result stands.
 		const result = turnResultOf({
 			...event.message,
-			errorMessage: event.message.errorMessage ?? this.#attemptErrorMessage,
+			errorMessage: event.message.errorMessage ?? this.#turn.message.errorMessage,
 		});
-		if (result) this.#result = result;
-		this.#attemptErrorMessage = undefined;
+		if (result) this.#turn.result = result;
 
 		const usage = usageOf(event.message);
 		return usage ? [{ type: ActionType.ChatUsage, turnId: this.turnId, usage }] : [];
@@ -267,21 +283,14 @@ export class TurnMapper {
 		const completed = this.#endTurn();
 
 		this.#injectedCount += 1;
-		this.#turnId = `${this.#rootTurnId}#${this.#injectedCount}`;
-		this.#turnStartedAt = Date.now();
-		this.#messageOrdinal = -1;
-		this.#parts = new Map();
-		this.#toolCallsByIndex = new Map();
-		this.#liveToolCalls.clear();
-		this.#result = { outcome: "complete" };
-		this.#attemptErrorMessage = undefined;
+		this.#turn = turnInFlight(`${this.#rootTurnId}#${this.#injectedCount}`, Date.now());
 
 		return [
 			...completed,
 			{
 				type: ActionType.ChatTurnStarted,
-				turnId: this.#turnId,
-				startedAt: new Date(this.#turnStartedAt).toISOString(),
+				turnId: this.#turn.id,
+				startedAt: new Date(this.#turn.startedAt).toISOString(),
 				message: steering?.message ?? userMessageFromPiContent(message.content),
 				...(steering ? { queuedMessageId: steering.id } : {}),
 			},
@@ -295,12 +304,12 @@ export class TurnMapper {
 	 */
 	#endTurn(): StateAction[] {
 		const timing = this.#endReasoning();
-		return [...(this.#result.outcome === "cancelled" ? [] : timing), this.#terminalAction()];
+		return [...(this.#turn.result.outcome === "cancelled" ? [] : timing), this.#terminalAction()];
 	}
 
 	#terminalAction(): StateAction {
-		const duration = Math.max(0, Date.now() - this.#turnStartedAt);
-		switch (this.#result.outcome) {
+		const duration = Math.max(0, Date.now() - this.#turn.startedAt);
+		switch (this.#turn.result.outcome) {
 			case "cancelled":
 				return { type: ActionType.ChatTurnCancelled, turnId: this.turnId, duration };
 			case "error":
@@ -308,7 +317,7 @@ export class TurnMapper {
 					type: ActionType.ChatError,
 					turnId: this.turnId,
 					duration,
-					part: agentRunFailure(this.#result.message),
+					part: agentRunFailure(this.#turn.result.message),
 				};
 			default:
 				return { type: ActionType.ChatTurnComplete, turnId: this.turnId, duration };
@@ -336,11 +345,11 @@ export class TurnMapper {
 			case "error":
 				// A streaming error is provisional until the assistant message ends;
 				// even then Pi may recover before prompt() settles.
-				this.#attemptErrorMessage = delta.error?.errorMessage;
-				this.#result =
+				this.#turn.message.errorMessage = delta.error?.errorMessage;
+				this.#turn.result =
 					delta.error?.stopReason === "aborted"
 						? { outcome: "cancelled" }
-						: { outcome: "error", message: this.#attemptErrorMessage };
+						: { outcome: "error", message: this.#turn.message.errorMessage };
 				return [];
 			default:
 				// `*_start` / `start` / `done` need no action of their own: parts
@@ -360,14 +369,14 @@ export class TurnMapper {
 	 */
 	#closeBlock(delta: AssistantDelta, kind: ResponsePartKind.Markdown | ResponsePartKind.Reasoning): StateAction[] {
 		const contentIndex = delta.contentIndex ?? 0;
-		if (this.#parts.has(contentIndex)) {
+		if (this.#turn.message.parts.has(contentIndex)) {
 			return [];
 		}
 		return this.#appendText({ ...delta, delta: delta.content ?? "" }, kind);
 	}
 
 	#partId(contentIndex: number): string {
-		return `${this.#turnId}:${this.#messageOrdinal}:${contentIndex}`;
+		return `${this.#turn.id}:${this.#turn.messageOrdinal}:${contentIndex}`;
 	}
 
 	/**
@@ -390,12 +399,12 @@ export class TurnMapper {
 	}
 
 	#appendMarkdown(contentIndex: number, text: string): StateAction[] {
-		const partId = this.#parts.get(contentIndex);
+		const partId = this.#turn.message.parts.get(contentIndex);
 		if (partId) {
 			return [{ type: ActionType.ChatDelta, turnId: this.turnId, partId, content: text }];
 		}
 		const id = this.#partId(contentIndex);
-		this.#parts.set(contentIndex, id);
+		this.#turn.message.parts.set(contentIndex, id);
 		return [
 			...this.#endReasoning(),
 			{
@@ -408,12 +417,12 @@ export class TurnMapper {
 
 	/** Continues the reasoning run, even from a new block or message, or starts one. */
 	#appendReasoning(contentIndex: number, text: string): StateAction[] {
-		const run = this.#reasoning;
+		const run = this.#turn.reasoning;
 		if (!run) {
 			const id = this.#partId(contentIndex);
 			const startedAt = Date.now();
-			this.#parts.set(contentIndex, id);
-			this.#reasoning = { partId: id, startedAt, text };
+			this.#turn.message.parts.set(contentIndex, id);
+			this.#turn.reasoning = { partId: id, startedAt, text };
 			return [
 				{
 					type: ActionType.ChatResponsePart,
@@ -423,8 +432,8 @@ export class TurnMapper {
 			];
 		}
 		let content = text;
-		if (!this.#parts.has(contentIndex)) {
-			this.#parts.set(contentIndex, run.partId);
+		if (!this.#turn.message.parts.has(contentIndex)) {
+			this.#turn.message.parts.set(contentIndex, run.partId);
 			content = reasoningSeparator(run.text) + text;
 		}
 		run.text += content;
@@ -433,9 +442,9 @@ export class TurnMapper {
 
 	/** Ends the reasoning run with how long it took: it lasts until an answer or tool call begins, or the turn ends. */
 	#endReasoning(): StateAction[] {
-		const run = this.#reasoning;
+		const run = this.#turn.reasoning;
 		if (!run) return [];
-		this.#reasoning = undefined;
+		this.#turn.reasoning = undefined;
 		const duration = Math.max(0, Date.now() - run.startedAt);
 		return [{ type: ActionType.ChatReasoning, turnId: this.turnId, partId: run.partId, content: "", duration }];
 	}
@@ -451,7 +460,7 @@ export class TurnMapper {
 			// next delta, which carries the resolved block.
 			return [];
 		}
-		this.#toolCallsByIndex.set(contentIndex, toolCallId);
+		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
 		const toolName = block.name ?? "tool";
 		return [
 			...this.#endReasoning(),
@@ -467,12 +476,12 @@ export class TurnMapper {
 
 	#onToolCallDelta(delta: AssistantDelta): StateAction[] {
 		const contentIndex = delta.contentIndex ?? 0;
-		let toolCallId = this.#toolCallsByIndex.get(contentIndex);
+		let toolCallId = this.#turn.message.toolCalls.get(contentIndex);
 		if (!toolCallId) {
 			// The id may only have materialised after `toolcall_start`; recover
 			// from the partial message rather than dropping the call.
 			const started = this.#onToolCallStart(delta);
-			toolCallId = this.#toolCallsByIndex.get(contentIndex);
+			toolCallId = this.#turn.message.toolCalls.get(contentIndex);
 			if (!toolCallId) {
 				return [];
 			}
@@ -501,17 +510,17 @@ export class TurnMapper {
 	 */
 	#onToolCallReady(delta: AssistantDelta): StateAction[] {
 		const contentIndex = delta.contentIndex ?? 0;
-		const toolCallId = delta.toolCall?.id ?? this.#toolCallsByIndex.get(contentIndex);
+		const toolCallId = delta.toolCall?.id ?? this.#turn.message.toolCalls.get(contentIndex);
 		if (!toolCallId) {
 			return [];
 		}
-		this.#toolCallsByIndex.set(contentIndex, toolCallId);
+		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
 		const { invocationMessage, toolInput, finished } = toolCallDescription(
 			delta.toolCall?.name ?? "tool",
 			delta.toolCall?.arguments,
 			this.#options.workingDirectory,
 		);
-		this.#liveToolCalls.set(toolCallId, finished);
+		this.#turn.liveToolCalls.set(toolCallId, finished);
 		return [
 			{
 				type: ActionType.ChatToolCallReady,
@@ -525,7 +534,7 @@ export class TurnMapper {
 	}
 
 	#onToolUpdate(event: { toolCallId: string; partialResult?: unknown }): StateAction[] {
-		if (!this.#liveToolCalls.has(event.toolCallId)) {
+		if (!this.#turn.liveToolCalls.has(event.toolCallId)) {
 			return [];
 		}
 		const content = toolResultContent(event.partialResult);
@@ -542,11 +551,11 @@ export class TurnMapper {
 	}
 
 	#onToolEnd(event: { toolCallId: string; result?: unknown; isError?: boolean }): StateAction[] {
-		const finished = this.#liveToolCalls.get(event.toolCallId);
+		const finished = this.#turn.liveToolCalls.get(event.toolCallId);
 		if (finished === undefined) {
 			return [];
 		}
-		this.#liveToolCalls.delete(event.toolCallId);
+		this.#turn.liveToolCalls.delete(event.toolCallId);
 		const result = toolCallResult(finished, event.result, event.isError === true);
 		return [{ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId: event.toolCallId, result }];
 	}
@@ -557,7 +566,7 @@ export class TurnMapper {
 	finish(outcome?: TurnResult["outcome"], message?: string): StateAction[] {
 		if (this.#finished) return [];
 		this.#finished = true;
-		if (outcome) this.#result = outcome === "error" ? { outcome, message } : { outcome };
+		if (outcome) this.#turn.result = outcome === "error" ? { outcome, message } : { outcome };
 		// Nothing is happening once the turn is over; a stale description would
 		// leave the client showing "Reading …" against an idle chat.
 		return [...this.#setActivity(undefined), ...this.#endTurn()];
