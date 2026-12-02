@@ -1,11 +1,11 @@
-/** Where a path sits within a directory, by the host's own path rules. */
+/** Paths by the host's own rules. */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { relativePathWithin } from "../src/core/paths.ts";
+import { relativePathWithin, toPosixPath } from "../src/core/paths.ts";
 
-describe("relative paths within a directory on POSIX", () => {
-	it("gives the normalized path, empty for the directory itself", (t) => {
+describe("paths on POSIX", () => {
+	it("gives the normalized path within a directory, empty for the directory itself", (t) => {
 		t.mock.property(process, "platform", "linux");
 		assert.equal(relativePathWithin("/ws", "/ws/src/a.ts"), "src/a.ts");
 		assert.equal(relativePathWithin("/ws", "/ws/src/../a.ts"), "a.ts");
@@ -26,9 +26,14 @@ describe("relative paths within a directory on POSIX", () => {
 		assert.equal(relativePathWithin("/ws", "src/a.ts"), "src/a.ts");
 		assert.equal(relativePathWithin("/ws", "../a.ts"), undefined);
 	});
+
+	it('leaves a backslash in a file name alone when writing with "/"', (t) => {
+		t.mock.property(process, "platform", "linux");
+		assert.equal(toPosixPath("src/a\\b.ts"), "src/a\\b.ts");
+	});
 });
 
-describe("relative paths within a directory on Windows", () => {
+describe("paths on Windows", () => {
 	it("compares case-insensitively, with either separator", (t) => {
 		t.mock.property(process, "platform", "win32");
 		assert.equal(relativePathWithin("c:\\Users\\me\\ws", "C:\\Users\\me\\ws\\src\\a.ts"), "src\\a.ts");
@@ -40,5 +45,10 @@ describe("relative paths within a directory on Windows", () => {
 		for (const path of ["C:\\Users\\me\\other\\a.ts", "D:\\Users\\me\\ws\\a.ts"]) {
 			assert.equal(relativePathWithin("c:\\Users\\me\\ws", path), undefined, path);
 		}
+	});
+
+	it('writes a path with "/" in place of backslashes', (t) => {
+		t.mock.property(process, "platform", "win32");
+		assert.equal(toPosixPath("src\\a.ts"), "src/a.ts");
 	});
 });

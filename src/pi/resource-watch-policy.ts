@@ -1,11 +1,12 @@
 /** Pure path filtering and per-batch transitions used by resource watches. */
-import { matchesGlob, sep } from "node:path";
+import { matchesGlob } from "node:path";
 import { ResourceChangeType } from "@microsoft/agent-host-protocol";
-import { relativePathWithin } from "../core/paths.ts";
+import { relativePathWithin, toPosixPath } from "../core/paths.ts";
 
 /** Returns a POSIX-style path below root, or undefined for an escaped path. */
 export function relativeWatchPath(root: string, path: string): string | undefined {
-	return relativePathWithin(root, path)?.split(sep).join("/");
+	const relative = relativePathWithin(root, path);
+	return relative === undefined ? undefined : toPosixPath(relative);
 }
 
 export function isExcluded(path: string, excludes: readonly string[]): boolean {

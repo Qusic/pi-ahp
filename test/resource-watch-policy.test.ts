@@ -15,6 +15,11 @@ describe("watch path scope and filters", () => {
 		}
 	});
 
+	it('writes paths below a Windows root with "/"', (t) => {
+		t.mock.property(process, "platform", "win32");
+		assert.equal(relativeWatchPath("c:\\ws", "C:\\ws\\nested\\file.txt"), "nested/file.txt");
+	});
+
 	it("keeps the watched root visible regardless of filters", () => {
 		assert.equal(isExcluded("", ["**"]), false);
 		assert.equal(matchesPatterns("", ["*.md"], ["**"]), true);

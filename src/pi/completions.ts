@@ -17,7 +17,7 @@
  */
 
 import { glob } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
 	type CompletionItem,
@@ -27,6 +27,7 @@ import {
 	MessageAttachmentKind,
 	type URI,
 } from "@microsoft/agent-host-protocol";
+import { toPosixPath } from "../core/paths.ts";
 
 /** The character that opens a resource mention. */
 export const MENTION_TRIGGER = "@";
@@ -133,7 +134,7 @@ export class CompletionService {
 					continue;
 				}
 				const absolute = join(entry.parentPath, entry.name);
-				const relativePath = relative(workingDirectory, absolute).split(sep).join("/");
+				const relativePath = toPosixPath(relative(workingDirectory, absolute));
 				const rank = score(relativePath, query);
 				if (rank) {
 					candidates.push({ absolute, relativePath, score: rank });

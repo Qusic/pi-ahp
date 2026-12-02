@@ -4,10 +4,10 @@ import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 import { constants, type Stats } from "node:fs";
 import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ChangesetFile, FileEdit } from "@microsoft/agent-host-protocol";
-import { isWithin, relativePathWithin } from "../core/paths.ts";
+import { isWithin, relativePathWithin, toPosixPath } from "../core/paths.ts";
 import type { PiChangesetKind } from "./changeset-uri.ts";
 
 const GIT_BLOB_SCHEME = "git-blob:";
@@ -380,7 +380,7 @@ export class GitChanges implements GitChangesBackend {
 		const [canonicalCwd, canonicalRoot] = await Promise.all([realpath(cwd), realpath(root)]);
 		const subdirectory = relativePathWithin(canonicalRoot, canonicalCwd);
 		if (subdirectory === undefined) return undefined;
-		const pathspec = subdirectory.split(sep).join("/") || ".";
+		const pathspec = toPosixPath(subdirectory) || ".";
 		const [headOutput, gitDirectoryOutput, commonGitDirectoryOutput] = await Promise.all([
 			runGit(canonicalRoot, ["rev-parse", "--verify", "HEAD"], {
 				allowFailure: true,
