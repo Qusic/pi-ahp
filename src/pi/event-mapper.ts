@@ -31,7 +31,6 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
-	MessageKind,
 	type PendingMessage,
 	ResponsePartKind,
 	type StateAction,
@@ -563,22 +562,12 @@ export class TurnMapper {
 	// ── Turn termination ────────────────────────────────────────────────────
 
 	/** Finalizes the last AHP turn when the owning prompt() settles. */
-	finish(outcome?: TurnResult["outcome"], message?: string): StateAction[] {
+	finish(result?: TurnResult): StateAction[] {
 		if (this.#finished) return [];
 		this.#finished = true;
-		if (outcome) this.#turn.result = outcome === "error" ? { outcome, message } : { outcome };
+		if (result) this.#turn.result = result;
 		// Nothing is happening once the turn is over; a stale description would
 		// leave the client showing "Reading …" against an idle chat.
 		return [...this.#setActivity(undefined), ...this.#endTurn()];
 	}
-}
-
-/** Builds the `chat/turnStarted` action for a user message. */
-export function userTurnStarted(turnId: string, text: string, startedAt: string): StateAction {
-	return {
-		type: ActionType.ChatTurnStarted,
-		turnId,
-		startedAt,
-		message: { text, origin: { kind: MessageKind.User } },
-	};
 }

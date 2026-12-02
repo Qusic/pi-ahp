@@ -41,6 +41,7 @@ import {
 import type { AhpHost } from "../core/host.ts";
 import { TurnMapper } from "./event-mapper.ts";
 import { messageInputForPi } from "./message-input.ts";
+import type { TurnResult } from "./pi-output.ts";
 
 /**
  * The slice of a pi agent session this host needs.
@@ -179,7 +180,7 @@ export class ChatDriver {
 			run?.abort.abort();
 			this.#releaseQuiescence();
 			await this.#drainInFlight();
-			this.#finishTurn("cancelled");
+			this.#finishTurn({ outcome: "cancelled" });
 		} catch (error) {
 			this.resume();
 			throw error;
@@ -362,7 +363,7 @@ export class ChatDriver {
 			run.result = result;
 			return;
 		}
-		this.#finishTurn(result.error === undefined ? undefined : "error", result.error);
+		this.#finishTurn(result.error === undefined ? undefined : { outcome: "error", message: result.error });
 	}
 
 	#onAgentEvent(event: AgentSessionEvent): void {
@@ -429,10 +430,10 @@ export class ChatDriver {
 		this.#backend.clearQueue?.();
 	}
 
-	#finishTurn(outcome?: "complete" | "cancelled" | "error", message?: string): void {
+	#finishTurn(result?: TurnResult): void {
 		const run = this.#run;
 		if (!run) return;
-		const actions = run.mapper.finish(outcome, message);
+		const actions = run.mapper.finish(result);
 		for (const action of actions) {
 			this.#host.dispatchServerAction(this.#chatChannel, action);
 		}

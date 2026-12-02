@@ -11,7 +11,7 @@
 
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { Turn } from "@microsoft/agent-host-protocol";
-import { rebuildTurnsFromSession } from "./history.ts";
+import { rebuildHistoryFromSession } from "./history.ts";
 
 /** Turns per page. Large enough to be worth a round-trip, small enough to stay cheap. */
 export const DEFAULT_PAGE_SIZE = 20;
@@ -47,7 +47,7 @@ export function loadOlderTurns(
 	if (!cursor) {
 		return { turns: [] };
 	}
-	const full = rebuildTurnsFromSession(manager, { turnIdPrefix: prefix });
+	const full = rebuildHistoryFromSession(manager, { turnIdPrefix: prefix }).turns;
 	const boundary = full.findIndex((turn) => turn.id === cursor);
 	if (boundary <= 0) {
 		return { turns: [] };

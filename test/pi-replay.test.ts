@@ -15,8 +15,9 @@ import {
 	type Turn,
 } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
-import { TurnMapper, userTurnStarted } from "../src/pi/event-mapper.ts";
-import { rebuildTurnsFromSession } from "../src/pi/history.ts";
+import { TurnMapper } from "../src/pi/event-mapper.ts";
+import { rebuildHistoryFromSession } from "../src/pi/history.ts";
+import { userTurnStarted } from "./support/actions.ts";
 import { loadRecordedFixtures } from "./support/recorded-fixtures.ts";
 import { createReplayEnvironment, type ReplayEnvironment, replayTurns } from "./support/replay.ts";
 import { assertValid } from "./support/schema.ts";
@@ -186,7 +187,7 @@ describe("history reloaded from pi's session file reads as it did live", { concu
 		it(fixture.name, async () => {
 			const { events, sessionFile } = await replayTurns(fixture, scenario, environment);
 			assert.deepEqual(
-				rebuildTurnsFromSession(SessionManager.open(sessionFile)).map(withoutIdsOrTiming),
+				rebuildHistoryFromSession(SessionManager.open(sessionFile)).turns.map(withoutIdsOrTiming),
 				ahpBehavior(events, fixture.prompt, withoutIdsOrTiming).flat(),
 			);
 		});

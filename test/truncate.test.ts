@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
 	type ChatState,
@@ -24,7 +24,6 @@ import { installRootChannel } from "../src/channels/root.ts";
 import { chatUri, sessionUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import type { PiBackend } from "../src/pi/chat-driver.ts";
-import { CLEAR_ALL_ANCHOR, rebuildHistory } from "../src/pi/history.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { PiSessionCatalogue } from "../src/pi/session-catalogue.ts";
@@ -58,51 +57,6 @@ function writeSession(root: string, id: string, cwd: string, turnCount = 2, last
 	writeFileSync(join(directory, `2026-01-01T00-00-00-000Z_${id}.jsonl`), `${lines.join("\n")}\n`);
 	return userIds;
 }
-
-describe("truncation anchors", () => {
-	it("anchors a turn on its last entry, not its first", () => {
-		// `navigateTree` is inclusive for a non-user entry and exclusive for a
-		// user one, so pointing at the turn's *last* entry is what expresses
-		// "keep turns up to and including this one".
-		const at = "2026-01-01T00:00:00.000Z";
-		const entry = (id: string, role: string, text: string) =>
-			({
-				type: "message",
-				id,
-				parentId: null,
-				timestamp: at,
-				message: { role, content: text },
-			}) as unknown as SessionEntry;
-		const { turns, anchors } = rebuildHistory(
-			[
-				entry("u1", "user", "q1"),
-				entry("a1", "assistant", "a1"),
-				entry("u2", "user", "q2"),
-				entry("a2", "assistant", "a2"),
-			],
-			{ turnIdPrefix: "s" },
-		);
-
-		assert.equal(turns.length, 2);
-		assert.equal(anchors.get(must(turns[0]).id), "a1");
-		assert.equal(anchors.get(must(turns[1]).id), "a2");
-	});
-
-	it("anchors 'clear everything' on the first user entry", () => {
-		// Navigating to a user entry lands the leaf on its parent — and the
-		// first one's parent is null, which is how pi expresses an empty branch.
-		const at = "2026-01-01T00:00:00.000Z";
-		const { anchors } = rebuildHistory(
-			[
-				{ type: "message", id: "u1", parentId: null, timestamp: at, message: { role: "user", content: "q" } },
-				{ type: "message", id: "a1", parentId: "u1", timestamp: at, message: { role: "assistant", content: "a" } },
-			] as unknown as SessionEntry[],
-			{ turnIdPrefix: "s" },
-		);
-
-		assert.equal(anchors.get(CLEAR_ALL_ANCHOR), "u1");
-	});
-});
 
 interface Fixture {
 	host: AhpHost;

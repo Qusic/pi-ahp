@@ -124,7 +124,7 @@ interface PendingTurn {
 	reasoning: ReasoningResponsePart | undefined;
 }
 
-export interface RebuildOptions {
+interface RebuildOptions {
 	/** Prefix for generated turn ids; only needs to be stable within a chat. */
 	readonly turnIdPrefix?: string;
 	/** Renders tool paths relative to it, as the live mapper does. */
@@ -158,7 +158,7 @@ export const CLEAR_ALL_ANCHOR = "";
  * tool results, and compaction notices until the next user message. A Pi run
  * may retry across several assistant messages without starting a new AHP turn.
  */
-export function rebuildHistory(entries: readonly SessionEntry[], options: RebuildOptions = {}): RebuiltHistory {
+function rebuildHistory(entries: readonly SessionEntry[], options: RebuildOptions = {}): RebuiltHistory {
 	const prefix = options.turnIdPrefix ?? "turn";
 	const turns: Turn[] = [];
 	const anchors = new Map<string, string>();
@@ -357,12 +357,13 @@ export function rebuildHistory(entries: readonly SessionEntry[], options: Rebuil
 	return { turns, anchors };
 }
 
-/** Rebuilds the full user-visible branch; compaction affects only the model's context. */
-export function rebuildTurnsFromSession(manager: SessionManager, options: RebuildOptions = {}): Turn[] {
-	return rebuildHistoryFromSession(manager, options).turns;
-}
-
-/** As {@link rebuildTurnsFromSession}, with truncation anchors. */
-export function rebuildHistoryFromSession(manager: SessionManager, options: RebuildOptions = {}): RebuiltHistory {
+/**
+ * Rebuilds the full user-visible branch, with its truncation anchors;
+ * compaction affects only the model's context.
+ */
+export function rebuildHistoryFromSession(
+	manager: SessionManager,
+	options: { readonly turnIdPrefix?: string } = {},
+): RebuiltHistory {
 	return rebuildHistory(manager.getBranch(), { ...options, workingDirectory: manager.getCwd() });
 }

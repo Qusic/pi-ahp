@@ -24,7 +24,7 @@ import { chatSummaryOf } from "../channels/chat.ts";
 import { chatIdFromUri, chatUri, sessionIdFromUri, sessionUri } from "../core/channels.ts";
 import type { AhpHost, ChannelHydrator } from "../core/host.ts";
 import { pathToFileUri } from "../core/uri.ts";
-import { rebuildTurnsFromSession } from "./history.ts";
+import { rebuildHistoryFromSession } from "./history.ts";
 import type { MetadataStore } from "./metadata-store.ts";
 import { modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { PI_PROVIDER } from "./provider.ts";
@@ -124,7 +124,7 @@ export class SessionHydrator implements ChannelHydrator {
 			return;
 		}
 
-		const allTurns = rebuildTurnsFromSession(manager, { turnIdPrefix: sessionId });
+		const allTurns = rebuildHistoryFromSession(manager, { turnIdPrefix: sessionId }).turns;
 		// Page whole user turns, independent of pi's compaction-aware model context.
 		const { turns, nextCursor: turnsNextCursor } = initialTurnsWindow(allTurns);
 		const lastTurn = turns[turns.length - 1];

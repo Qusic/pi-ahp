@@ -86,7 +86,7 @@ export function describeToolCall(toolName: string, args: unknown, workingDirecto
  * Anything without an obvious subject keeps the full arguments, which is still
  * the most informative thing available for it.
  */
-export function toolInputFor(toolName: string, args: unknown): string | undefined {
+function toolInputFor(toolName: string, args: unknown): string | undefined {
 	const input = (args ?? {}) as Record<string, unknown>;
 	switch (toolName) {
 		case "bash":

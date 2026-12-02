@@ -22,7 +22,8 @@ import {
 	TurnState,
 } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
-import { TurnMapper, userTurnStarted } from "../src/pi/event-mapper.ts";
+import { TurnMapper } from "../src/pi/event-mapper.ts";
+import { userTurnStarted } from "./support/actions.ts";
 import { must } from "./support/assertions.ts";
 import { loadRecordedFixtures, type RecordedFixture } from "./support/recorded-fixtures.ts";
 import { assertValid } from "./support/schema.ts";

@@ -22,8 +22,9 @@ import {
 	TurnState,
 } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
-import { TurnMapper, userTurnStarted } from "../src/pi/event-mapper.ts";
+import { TurnMapper } from "../src/pi/event-mapper.ts";
 import { COMPACTION_NOTICE } from "../src/pi/pi-output.ts";
+import { userTurnStarted } from "./support/actions.ts";
 import { must, turnError } from "./support/assertions.ts";
 import { ONE_PIXEL_PNG } from "./support/images.ts";
 import { assertValid } from "./support/schema.ts";
@@ -446,7 +447,7 @@ describe("event mapper — reasoning runs", () => {
 			if (typeof step === "number") clock.tick(step);
 			else actions.push(...mapper.handle(step));
 		}
-		actions.push(...mapper.finish(end, end === "error" ? "boom" : undefined));
+		actions.push(...mapper.finish(end === "error" ? { outcome: end, message: "boom" } : { outcome: end }));
 		return reduce(actions);
 	}
 

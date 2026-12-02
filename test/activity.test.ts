@@ -11,8 +11,9 @@ import { describe, it } from "node:test";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { ActionType, type ChatState, chatReducer, type StateAction } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
-import { describeToolCall, RESPONDING_ACTIVITY, THINKING_ACTIVITY, toolInputFor } from "../src/pi/activity.ts";
-import { TurnMapper, userTurnStarted } from "../src/pi/event-mapper.ts";
+import { describeToolCall, RESPONDING_ACTIVITY, THINKING_ACTIVITY, toolCallDescription } from "../src/pi/activity.ts";
+import { TurnMapper } from "../src/pi/event-mapper.ts";
+import { userTurnStarted } from "./support/actions.ts";
 import { assertValid } from "./support/schema.ts";
 
 const event = (value: object): AgentSessionEvent => value as unknown as AgentSessionEvent;
@@ -131,7 +132,7 @@ describe("activity over a turn", () => {
 	it("clears it on a cancelled turn too", () => {
 		const mapper = new TurnMapper("t", 0);
 		mapper.handle(event({ type: "agent_start" }));
-		const closing = mapper.finish("cancelled");
+		const closing = mapper.finish({ outcome: "cancelled" });
 
 		assert.deepEqual(activities(closing), [undefined]);
 	});
@@ -167,21 +168,23 @@ describe("activity over a turn", () => {
 		}
 	});
 
-	describe("toolInputFor", () => {
+	describe("the input a tool call shows", () => {
+		const inputOf = (toolName: string, args: unknown) => toolCallDescription(toolName, args).toolInput;
+
 		it("shows the one argument a call is about", () => {
-			assert.equal(toolInputFor("bash", { command: "ls -la", timeout: 5 }), "ls -la");
-			assert.equal(toolInputFor("read", { path: "a.ts", offset: 1, limit: 50 }), "a.ts");
+			assert.equal(inputOf("bash", { command: "ls -la", timeout: 5 }), "ls -la");
+			assert.equal(inputOf("read", { path: "a.ts", offset: 1, limit: 50 }), "a.ts");
 		});
 
 		it("keeps a search's scope, and drops the defaults models restate", () => {
 			// Every one of these is what a capture actually contained: the model
 			// fills in the defaults rather than omitting them.
 			assert.equal(
-				toolInputFor("grep", { pattern: "BEACON", path: ".", glob: "**/*", ignoreCase: false, limit: 100 }),
+				inputOf("grep", { pattern: "BEACON", path: ".", glob: "**/*", ignoreCase: false, limit: 100 }),
 				"BEACON",
 			);
 			assert.equal(
-				toolInputFor("grep", { pattern: "TODO", path: "src", glob: "*.ts", ignoreCase: true }),
+				inputOf("grep", { pattern: "TODO", path: "src", glob: "*.ts", ignoreCase: true }),
 				"TODO --glob *.ts --ignore-case in src",
 			);
 		});
@@ -189,7 +192,7 @@ describe("activity over a turn", () => {
 		it("falls back to the arguments for a tool it does not know", () => {
 			// An extension's tool has no argument this code can single out, and
 			// its arguments are still the most informative thing available.
-			assert.equal(toolInputFor("some-extension-tool", { a: 1 }), '{\n  "a": 1\n}');
+			assert.equal(inputOf("some-extension-tool", { a: 1 }), '{\n  "a": 1\n}');
 		});
 	});
 });
