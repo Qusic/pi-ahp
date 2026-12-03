@@ -9,6 +9,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { TestContext } from "node:test";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { type AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
 import { InProcessPiBackend } from "../../src/pi/in-process-backend.ts";
@@ -57,6 +58,15 @@ export function createReplayEnvironment(): ReplayEnvironment {
 			rmSync(agentDir, { recursive: true, force: true });
 		},
 	};
+}
+
+/** An isolated pi agent directory and a workspace for one test, removed after it. */
+export function usePiEnvironment(t: TestContext): { readonly agentDir: string; readonly workspace: string } {
+	const environment = createReplayEnvironment();
+	t.after(() => environment.close());
+	const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-workspace-"));
+	t.after(() => rmSync(workspace, { recursive: true, force: true }));
+	return { agentDir: environment.agentDir, workspace };
 }
 
 function waitForMessageUpdates(backend: InProcessPiBackend, count: number): Promise<void> {

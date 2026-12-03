@@ -30,6 +30,7 @@ import { SessionHydrator } from "../src/pi/session-hydrator.ts";
 import { SessionRegistry } from "../src/pi/session-registry.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
 import { must } from "./support/assertions.ts";
+import { usePiEnvironment } from "./support/replay.ts";
 import { fixtureSessionDirectory } from "./support/session-files.ts";
 import { persistentSessionManagerFactory } from "./support/session-storage.ts";
 import { stubBackend } from "./support/stub-backend.ts";
@@ -169,13 +170,10 @@ async function startFixture(
 }
 
 describe("in-process pi navigation", () => {
-	it("does not report success when pi no-ops on a user leaf", async () => {
-		const agentDir = mkdtempSync(join(tmpdir(), "pi-ahp-trunc-agent-"));
-		const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-trunc-sdk-cwd-"));
-		const previous = process.env.PI_CODING_AGENT_DIR;
+	it("does not report success when pi no-ops on a user leaf", async (t) => {
+		const { workspace } = usePiEnvironment(t);
 		let backend: InProcessPiBackend | undefined;
 		try {
-			process.env.PI_CODING_AGENT_DIR = agentDir;
 			const manager = SessionManager.inMemory(workspace);
 			backend = await InProcessPiBackend.create({ cwd: workspace, sessionManager: manager });
 			const user = manager.appendMessage({ role: "user", content: "pending", timestamp: 0 });
@@ -199,14 +197,7 @@ describe("in-process pi navigation", () => {
 			assert.equal(await backend.truncate(reply), true);
 			assert.equal(manager.getLeafId(), reply);
 		} finally {
-			try {
-				backend?.dispose();
-			} finally {
-				if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-				else process.env.PI_CODING_AGENT_DIR = previous;
-				rmSync(agentDir, { recursive: true, force: true });
-				rmSync(workspace, { recursive: true, force: true });
-			}
+			backend?.dispose();
 		}
 	});
 });

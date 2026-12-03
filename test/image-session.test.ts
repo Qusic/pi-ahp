@@ -1,18 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { createFauxCore, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { ONE_PIXEL_PNG } from "./support/images.ts";
-import { createReplayEnvironment } from "./support/replay.ts";
+import { usePiEnvironment } from "./support/replay.ts";
 
-it("passes and persists images while honouring preflight cancellation", async () => {
-	const environment = createReplayEnvironment();
-	const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-image-session-"));
-	const manager = SessionManager.create(workspace, join(environment.agentDir, "sessions", "image-session"), {
+it("passes and persists images while honouring preflight cancellation", async (t) => {
+	const { agentDir, workspace } = usePiEnvironment(t);
+	const manager = SessionManager.create(workspace, join(agentDir, "sessions", "image-session"), {
 		id: "image-session",
 	});
 	let backend: InProcessPiBackend | undefined;
@@ -63,7 +60,5 @@ it("passes and persists images while honouring preflight cancellation", async ()
 		);
 	} finally {
 		backend?.dispose();
-		environment.close();
-		rmSync(workspace, { recursive: true, force: true });
 	}
 });
