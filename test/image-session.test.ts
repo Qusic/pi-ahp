@@ -59,6 +59,6 @@ it("passes and persists images while honouring preflight cancellation", async (t
 			1,
 		);
 	} finally {
-		backend?.dispose();
+		await backend?.dispose();
 	}
 });

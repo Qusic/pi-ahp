@@ -495,15 +495,26 @@ export class SessionRegistry {
 		return operation;
 	}
 
+	/** Closes every running backend, as the host shuts down. */
+	async close(): Promise<void> {
+		await Promise.all([...this.#sessions.values()].map((session) => session.driver?.dispose()));
+	}
+
 	async #disposeOnce(uri: URI, sessionId: string): Promise<void> {
 		const session = this.#sessions.get(uri);
 		let file: string | undefined;
-		let quiesced: ChatDriver | undefined;
 
 		try {
 			if (session) {
-				quiesced = session.driver;
-				await quiesced?.quiesce();
+				const driver = session.driver;
+				if (driver) {
+					await driver.quiesce();
+					// Extensions may still write to the session as they shut down, so
+					// they go before its file. Should deleting the file fail, the
+					// session stays without a backend until its next action.
+					await driver.dispose();
+					delete session.driver;
+				}
 				file = session.sessionManager.getSessionFile();
 
 				// Storage-only or failed-start backends have no driver to close a turn.
@@ -534,7 +545,6 @@ export class SessionRegistry {
 				}
 			}
 		} catch (error) {
-			quiesced?.resume();
 			if (error instanceof ProtocolError) {
 				throw error;
 			}
@@ -563,7 +573,7 @@ export class SessionRegistry {
 		// protocol state disagreeing.
 		const current = this.#sessions.get(uri);
 		if (current) {
-			current.driver?.dispose();
+			await current.driver?.dispose();
 			this.#sessions.delete(uri);
 			this.#byChat.delete(current.chatChannel);
 			// Disposing a session cascades to every chat in its catalog.
@@ -603,10 +613,10 @@ export class SessionRegistry {
 			// Disposal may win while an asynchronous backend is starting. Never
 			// attach a late backend to a session that no longer exists.
 			if (!this.#isTracked(session)) {
-				backend.dispose?.();
+				await backend.dispose?.();
 				return;
 			}
-			session.driver = new ChatDriver({
+			const driver = new ChatDriver({
 				host: this.#host,
 				chatChannel: session.chatChannel,
 				backend,
@@ -623,9 +633,15 @@ export class SessionRegistry {
 				},
 				...(this.#options.log ? { log: this.#options.log } : {}),
 			});
+			await driver.start();
+			if (!this.#isTracked(session)) {
+				await driver.dispose();
+				return;
+			}
+			session.driver = driver;
 			this.#host.dispatchServerAction(session.uri, { type: ActionType.SessionReady });
 			// What pi runs on can differ from the selection seeded before it started.
-			session.driver.publishSelection();
+			driver.publishSelection();
 		} catch (error) {
 			if (!this.#isTracked(session)) return;
 			const message = error instanceof Error ? error.message : String(error);
@@ -779,15 +795,15 @@ export class SessionRegistry {
 			await this.#attachBackend(session);
 		}
 		// An action accepted before disposal may have been waiting for lazy
-		// backend startup. On failure it still belongs to the surviving session;
-		// on success there is no session left to mutate.
+		// backend startup. A deleted session has nothing left for it to change.
 		const disposal = this.#disposals.get(session.sessionId);
 		if (disposal) {
 			try {
 				await disposal;
 				return;
 			} catch {
-				// Disposal rolled back; continue with the action already in state.
+				// The session survived, but deleting it closed any backend it had:
+				// unless one has started since, the action never reaches pi.
 			}
 		}
 		if (!this.#isTracked(session)) {

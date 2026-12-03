@@ -51,6 +51,8 @@ import type { TurnResult } from "./pi-output.ts";
  */
 export interface PiBackend {
 	subscribe(listener: (event: AgentSessionEvent) => void): () => void;
+	/** Starts what runs beside the agent, such as pi's extensions, once the driver listens. */
+	start?(): Promise<void>;
 	/** Resolves after the whole run (including retries); the signal protects preflight after cancellation. */
 	prompt(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<void>;
 	/**
@@ -63,7 +65,8 @@ export interface PiBackend {
 	clearQueue?(): void;
 	/** Stops work that has already entered the backend. */
 	abort(): Promise<void>;
-	dispose?(): void;
+	/** Stops the agent and what runs beside it. */
+	dispose?(): Promise<void>;
 	/**
 	 * Applies a per-message model choice before the turn runs.
 	 *
@@ -101,7 +104,7 @@ interface ActiveRun {
 	readonly mapper: TurnMapper;
 	/** Ends with the run, stopping preflight and steering still on their way to pi. */
 	readonly abort: AbortController;
-	/** A prompt settled while disposal was deciding whether to cancel the turn. */
+	/** A prompt settled while quiescing: the turn takes it only if the abort fails. */
 	result?: PromptResult;
 }
 
@@ -126,9 +129,9 @@ export class ChatDriver {
 	readonly #persistedInputTurns = new Set<string>();
 	/** Backend mutations already accepted by this driver but not yet settled. */
 	readonly #inFlight = new Set<Promise<unknown>>();
-	/** Stops new mutations while the owner decides whether to remove the session. */
+	/** Stops new mutations while the session is being removed. */
 	#quiesced = false;
-	/** Holds preflight until an abort succeeds or failed disposal resumes it. */
+	/** Holds preflight until the abort succeeds, or fails and resumes it. */
 	#quiescence: { readonly wait: Promise<void>; readonly release: () => void } | undefined;
 	/** Steering ids handed to pi this run and still in its queue, in pi's delivery order. */
 	#handedOff: string[] = [];
@@ -151,6 +154,19 @@ export class ChatDriver {
 
 	get chatChannel(): URI {
 		return this.#chatChannel;
+	}
+
+	/**
+	 * Starts the backend; the constructor already subscribed, so nothing it
+	 * emits is missed. A backend that fails to start is closed again.
+	 */
+	async start(): Promise<void> {
+		try {
+			await this.#backend.start?.();
+		} catch (error) {
+			await this.dispose();
+			throw error;
+		}
 	}
 
 	/** Whether a turn is currently mapping agent output. */
@@ -176,20 +192,19 @@ export class ChatDriver {
 		try {
 			await this.#backend.abort();
 			// Abort preflight only after backend abort succeeds, so a failed
-			// disposal can still resume the turn it tried to quiesce.
+			// quiescence can still resume the turn it tried to stop.
 			run?.abort.abort();
 			this.#releaseQuiescence();
 			await this.#drainInFlight();
 			this.#finishTurn({ outcome: "cancelled" });
 		} catch (error) {
-			this.resume();
+			this.#resume();
 			throw error;
 		}
 	}
 
-	/** Reopens the driver after the operation that requested quiescence failed. */
-	resume(): void {
-		if (!this.#quiesced) return;
+	/** Reopens the driver after quiescing it failed. */
+	#resume(): void {
 		this.#quiesced = false;
 		this.#releaseQuiescence();
 		const run = this.#run;
@@ -202,15 +217,11 @@ export class ChatDriver {
 		this.#quiescence = undefined;
 	}
 
-	/** Final cleanup is best-effort; callers may already have removed durable state. */
-	dispose(): void {
+	/** Unsubscribes and closes the backend. Best-effort: a failure to close is logged, not thrown. */
+	async dispose(): Promise<void> {
+		this.#unsubscribe();
 		try {
-			this.#unsubscribe();
-		} catch (error) {
-			this.#log?.(`backend unsubscribe failed: ${String(error)}`);
-		}
-		try {
-			this.#backend.dispose?.();
+			await this.#backend.dispose?.();
 		} catch (error) {
 			this.#log?.(`backend disposal failed: ${String(error)}`);
 		}

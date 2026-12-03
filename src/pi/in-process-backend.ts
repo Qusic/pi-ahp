@@ -27,6 +27,8 @@ export interface InProcessBackendOptions {
 	readonly cwd: string;
 	/** Reuses the session manager the host already allocated, so ids line up. */
 	readonly sessionManager: SessionManager;
+	/** Where pi's diagnostics and extension errors go. */
+	readonly log?: (message: string) => void;
 }
 
 /**
@@ -38,15 +40,30 @@ export interface InProcessBackendOptions {
  */
 export class InProcessPiBackend implements PiBackend {
 	readonly #session: AgentSession;
+	readonly #log: ((message: string) => void) | undefined;
 
-	private constructor(session: AgentSession) {
+	private constructor(session: AgentSession, log: ((message: string) => void) | undefined) {
 		this.#session = session;
+		this.#log = log;
 	}
 
 	static async create(options: InProcessBackendOptions): Promise<InProcessPiBackend> {
-		const services = await createPiServices(options.cwd);
+		const services = await createPiServices(options.cwd, options.log);
 		const { session } = await createAgentSessionFromServices({ services, sessionManager: options.sessionManager });
-		return new InProcessPiBackend(session);
+		return new InProcessPiBackend(session, options.log);
+	}
+
+	/**
+	 * Binds pi's extensions, which fires their `session_start`.
+	 *
+	 * Without a UI context, as in pi's print mode: this host does not bridge
+	 * extension dialogs to clients. Without command actions too: AHP has no
+	 * counterpart to their new, fork and switch-session operations.
+	 */
+	async start(): Promise<void> {
+		await this.#session.bindExtensions({
+			onError: (error) => this.#log?.(`error: ${error.extensionPath} in ${error.event}: ${error.error}`),
+		});
 	}
 
 	get session(): AgentSession {
@@ -141,7 +158,15 @@ export class InProcessPiBackend implements PiBackend {
 		return { id: modelSelectionId(model), config: { [THINKING_CONFIG_KEY]: this.#session.thinkingLevel } };
 	}
 
-	dispose(): void {
+	/**
+	 * pi's own teardown, in the order `AgentSessionRuntime.dispose()` runs it.
+	 * That runtime replaces one session at a time; this host serves many at
+	 * once, so it does not use one.
+	 */
+	async dispose(): Promise<void> {
+		await this.#session.abort();
+		await this.#session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		this.#session.dispose();
+		await this.#session.modelRuntime.settleCredentialWrites();
 	}
 }

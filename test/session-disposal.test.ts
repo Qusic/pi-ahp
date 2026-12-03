@@ -89,16 +89,30 @@ async function createReadySession(fixture: DisposalFixture): Promise<{ uri: stri
 }
 
 describe("session disposal", () => {
-	it("keeps the session usable when durable deletion fails", async () => {
+	it("keeps the session usable on a new backend when durable deletion fails", async () => {
 		let deletionAttempts = 0;
+		let created = 0;
+		let disposed = 0;
+		const prompts: string[] = [];
 		const fixture = await startDisposalFixture({
+			createBackend: () => {
+				const backend = ++created;
+				return stubBackend({
+					prompt: async (text) => {
+						prompts.push(`backend ${backend}: ${text}`);
+					},
+					dispose: async () => {
+						disposed += 1;
+					},
+				});
+			},
 			deleteFile: () => {
 				deletionAttempts += 1;
 				return { ok: false, error: "permission denied" };
 			},
 		});
 		try {
-			const { uri } = await createReadySession(fixture);
+			const { uri, chat } = await createReadySession(fixture);
 			const activeBefore = (fixture.harness.host.store.get(ROOT_CHANNEL) as { activeSessions?: number }).activeSessions;
 			assert.equal(activeBefore, 1);
 
@@ -109,6 +123,7 @@ describe("session disposal", () => {
 
 			assert.match(error.message, /permission denied/u);
 			assert.equal(deletionAttempts, 1);
+			assert.deepEqual({ created, disposed }, { created: 1, disposed: 1 });
 			assert.equal(fixture.harness.sessions?.has(uri), true);
 			assert.equal(
 				(fixture.harness.host.store.get(ROOT_CHANNEL) as { activeSessions?: number }).activeSessions,
@@ -123,6 +138,16 @@ describe("session disposal", () => {
 			fixture.client.dispatch(uri, { type: ActionType.SessionTitleChanged, title: "Still here" });
 			await fixture.client.ping();
 			assert.equal((fixture.harness.host.store.get(uri) as SessionState).title, "Still here");
+
+			await fixture.client.subscribe(chat);
+			fixture.client.dispatch(chat, {
+				type: ActionType.ChatTurnStarted,
+				turnId: "after-failure",
+				startedAt: new Date().toISOString(),
+				message: { text: "still here", origin: { kind: MessageKind.User } },
+			});
+			await eventually("the next turn to reach a backend", () => prompts.length === 1);
+			assert.deepEqual(prompts, ["backend 2: still here"]);
 		} finally {
 			await fixture.close();
 		}
@@ -172,34 +197,31 @@ describe("session disposal", () => {
 		}
 	});
 
-	it("quiesces an active backend and commits removal despite cleanup failure", async () => {
+	it("quiesces and closes an active backend before deleting, even when closing fails", async () => {
 		let promptStarted = false;
-		let promptSettled = false;
 		let releasePrompt: (() => void) | undefined;
-		let aborted = false;
-		let disposed = false;
-		let deleteSawQuiescence = false;
+		const steps: string[] = [];
 		const backend = stubBackend({
 			prompt: async () => {
 				await new Promise<void>((resolve) => {
 					promptStarted = true;
 					releasePrompt = resolve;
 				});
-				promptSettled = true;
+				steps.push("prompt settled");
 			},
 			abort: async () => {
-				aborted = true;
+				steps.push("abort");
 				releasePrompt?.();
 			},
-			dispose: () => {
-				disposed = true;
-				throw new Error("cleanup failed after deletion");
+			dispose: async () => {
+				steps.push("dispose");
+				throw new Error("cleanup failed");
 			},
 		});
 		const fixture = await startDisposalFixture({
 			createBackend: () => backend,
 			deleteFile: () => {
-				deleteSawQuiescence = aborted && promptSettled;
+				steps.push("delete");
 				return { ok: true };
 			},
 		});
@@ -227,8 +249,7 @@ describe("session disposal", () => {
 
 			await fixture.client.request("disposeSession", { channel: uri });
 
-			assert.equal(deleteSawQuiescence, true);
-			assert.equal(disposed, true);
+			assert.deepEqual(steps, ["abort", "prompt settled", "dispose", "delete"]);
 			assert.deepEqual(terminals, [ActionType.ChatTurnCancelled]);
 			assert.equal(fixture.harness.host.store.has(uri), false);
 		} finally {
@@ -419,7 +440,7 @@ describe("session disposal", () => {
 		}
 	});
 
-	it("disposes a backend that finishes starting after removal", async () => {
+	it("disposes a backend created after removal", async () => {
 		let finishStart!: (backend: PiBackend) => void;
 		const starting = new Promise<PiBackend>((resolve) => {
 			finishStart = resolve;
@@ -432,15 +453,72 @@ describe("session disposal", () => {
 			await fixture.client.request("disposeSession", { channel: uri });
 			finishStart(
 				stubBackend({
-					dispose: () => {
+					dispose: async () => {
 						backendDisposals += 1;
 					},
 				}),
 			);
 			await eventually("the late backend to be disposed", () => backendDisposals === 1);
 
-			assert.equal(backendDisposals, 1);
 			assert.equal(fixture.harness.host.store.has(uri), false);
+		} finally {
+			await fixture.close();
+		}
+	});
+
+	it("disposes a backend that finishes starting after removal", async () => {
+		const started = Promise.withResolvers<void>();
+		let starting = false;
+		let backendDisposals = 0;
+		const fixture = await startDisposalFixture({
+			createBackend: () =>
+				stubBackend({
+					start: async () => {
+						starting = true;
+						await started.promise;
+					},
+					dispose: async () => {
+						backendDisposals += 1;
+					},
+				}),
+		});
+		try {
+			const uri = sessionUri(randomUUID());
+			await fixture.client.request("createSession", { channel: uri });
+			await eventually("the backend to start", () => starting);
+			await fixture.client.request("disposeSession", { channel: uri });
+			started.resolve();
+			await eventually("the late backend to be disposed", () => backendDisposals === 1);
+
+			assert.equal(fixture.harness.host.store.has(uri), false);
+		} finally {
+			started.resolve();
+			await fixture.close();
+		}
+	});
+});
+
+describe("closing the session registry", () => {
+	it("closes the backend of every live session", async () => {
+		const disposed: string[] = [];
+		let created = 0;
+		const fixture = await startDisposalFixture({
+			createBackend: () => {
+				const backend = `backend ${++created}`;
+				return stubBackend({
+					dispose: async () => {
+						disposed.push(backend);
+					},
+				});
+			},
+		});
+		try {
+			await createReadySession(fixture);
+			await createReadySession(fixture);
+
+			await must(fixture.harness.sessions).close();
+
+			assert.deepEqual(disposed.sort(), ["backend 1", "backend 2"]);
 		} finally {
 			await fixture.close();
 		}

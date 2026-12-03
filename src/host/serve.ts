@@ -55,14 +55,19 @@ export async function startHost(options: ServeOptions): Promise<RunningServer> {
 		...server,
 		async close() {
 			await server.close();
+			// Once no client is left to start another session's backend.
 			await piHost.close();
 		},
 	};
 }
 
-/** Closes `server` on SIGINT/SIGTERM. */
+/** Closes `server` on SIGINT/SIGTERM; a second signal exits without waiting. */
 export function closeOnSignal(server: RunningServer): void {
+	let closing = false;
 	const shutdown = (): void => {
+		// Closing waits for extensions to shut down, and one can hold it up.
+		if (closing) process.exit(1);
+		closing = true;
 		void server.close().then(() => process.exit(0));
 	};
 	process.on("SIGINT", shutdown);

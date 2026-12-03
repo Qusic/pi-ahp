@@ -140,7 +140,7 @@ describe("project trust", () => {
 				try {
 					assert.equal(existsSync(marker), shouldLoad, `project extension execution with saved=${saved}`);
 				} finally {
-					backend.dispose();
+					await backend.dispose();
 				}
 			}
 		} finally {

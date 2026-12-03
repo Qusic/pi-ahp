@@ -197,7 +197,7 @@ describe("in-process pi navigation", () => {
 			assert.equal(await backend.truncate(reply), true);
 			assert.equal(manager.getLeafId(), reply);
 		} finally {
-			backend?.dispose();
+			await backend?.dispose();
 		}
 	});
 });

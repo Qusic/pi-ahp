@@ -50,8 +50,8 @@ export interface PiHost {
 	readonly changesets: ChangesetService;
 	readonly watches: ResourceWatchService;
 	/**
-	 * Stops what the host started. Call it once no client can reach the host,
-	 * or one could start something new.
+	 * Stops what the host started, every session's backend included. Call it
+	 * once no client can reach the host, or one could start another backend.
 	 */
 	close(): Promise<void>;
 }
@@ -77,12 +77,9 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 	} else {
 		// Package extensions can register providers; the bare ModelRuntime cannot
 		// see them until the standard service loader flushes those registrations.
-		const services = await createPiServices(workingDirectory);
+		const services = await createPiServices(workingDirectory, (message) => options.log?.(`[pi] ${message}`));
 		modelRuntime = services.modelRuntime;
 		settingsManager = services.settingsManager;
-		for (const diagnostic of services.diagnostics) {
-			options.log?.(`[pi models] ${diagnostic.type}: ${diagnostic.message}`);
-		}
 	}
 	// A user with no configured provider still gets a usable host — they just
 	// see an agent with no models, which is the honest representation.
@@ -121,6 +118,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 			InProcessPiBackend.create({
 				cwd: session.workingDirectory,
 				sessionManager: session.sessionManager,
+				log: (message) => options.log?.(`[pi ${session.sessionId}] ${message}`),
 			}));
 
 	const sessionConfig = new SessionConfigService({ defaultWorkingDirectory: workingDirectory });
@@ -221,7 +219,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		async close() {
 			terminals.shutdown();
 			webhooks.dispose();
-			await Promise.all([changesets.dispose(), watches.dispose()]);
+			await Promise.all([changesets.dispose(), watches.dispose(), sessions.close()]);
 		},
 	};
 }

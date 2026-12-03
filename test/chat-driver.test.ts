@@ -771,7 +771,65 @@ function startRegistry(t: TestContext, createBackend: BackendFactory): { host: A
 	return { host, sessions };
 }
 
+describe("chat driver — backend start", () => {
+	it("starts the backend once the driver listens, and is ready only after", async (t) => {
+		const calls: string[] = [];
+		const started = Promise.withResolvers<void>();
+		const { host, sessions } = startRegistry(t, () =>
+			stubBackend({
+				subscribe: () => {
+					calls.push("subscribe");
+					return () => {};
+				},
+				start: async () => {
+					calls.push("start");
+					await started.promise;
+				},
+			}),
+		);
+
+		const uri = sessionUri(randomUUID());
+		sessions.create({ channel: uri });
+		await eventually("the backend to start", () => calls.length === 2);
+
+		assert.deepEqual(calls, ["subscribe", "start"]);
+		assert.equal((host.store.get(uri) as SessionState).lifecycle, SessionLifecycle.Creating);
+		started.resolve();
+		await eventually(
+			"the session to be ready",
+			() => (host.store.get(uri) as SessionState).lifecycle === SessionLifecycle.Ready,
+		);
+	});
+});
+
 describe("chat driver — backend failure", () => {
+	it("closes a backend that fails to start and marks the session failed", async (t) => {
+		let disposed = 0;
+		const { host, sessions } = startRegistry(t, () =>
+			stubBackend({
+				start: async () => {
+					throw new Error("an extension failed");
+				},
+				dispose: async () => {
+					disposed += 1;
+				},
+			}),
+		);
+
+		const uri = sessionUri(randomUUID());
+		sessions.create({ channel: uri });
+		await eventually(
+			"backend startup failure to reach session state",
+			() => (host.store.get(uri) as SessionState).lifecycle !== SessionLifecycle.Creating,
+		);
+
+		const state = host.store.get(uri) as SessionState;
+		assert.deepEqual(
+			{ lifecycle: state.lifecycle, error: state.creationError?.message, disposed },
+			{ lifecycle: SessionLifecycle.Failed, error: "an extension failed", disposed: 1 },
+		);
+	});
+
 	it("marks the session failed when the backend cannot start", async (t) => {
 		const { host, sessions } = startRegistry(t, () => {
 			throw new Error("no credentials");

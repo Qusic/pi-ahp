@@ -102,7 +102,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 		await sessions.dispose(sessionUri(id));
 	} finally {
 		await built?.close();
-		backend?.dispose();
+		await backend?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(root, { recursive: true, force: true });
@@ -164,7 +164,7 @@ it("resolves stale and provider-qualified model selections safely", async () => 
 		await backend.selectModel({ id: second, config: { thinkingLevel: "high" } });
 		assert.equal(backend.session.thinkingLevel, supportedLevel, "an unsupported thinking level must be ignored");
 	} finally {
-		backend?.dispose();
+		await backend?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(root, { recursive: true, force: true });

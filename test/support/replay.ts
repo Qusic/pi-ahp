@@ -191,7 +191,7 @@ export async function replayTurns(
 		}
 		return { events, sessionFile: must(sessionManager.getSessionFile(), "session file") };
 	} finally {
-		backend?.dispose();
+		await backend?.dispose();
 		rmSync(workspace, { recursive: true, force: true });
 	}
 }
