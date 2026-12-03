@@ -608,7 +608,7 @@ export class SessionRegistry {
 			const backend = await this.#options.createBackend(session);
 			// Disposal may win while an asynchronous backend is starting. Never
 			// attach a late backend to a session that no longer exists.
-			if (this.#sessions.get(session.uri) !== session) {
+			if (!this.#isTracked(session)) {
 				backend.dispose?.();
 				return;
 			}
@@ -633,7 +633,7 @@ export class SessionRegistry {
 			// What pi runs on can differ from the selection seeded before it started.
 			session.driver.publishSelection();
 		} catch (error) {
-			if (this.#sessions.get(session.uri) !== session) return;
+			if (!this.#isTracked(session)) return;
 			const message = error instanceof Error ? error.message : String(error);
 			this.#host.dispatchServerAction(session.uri, {
 				type: ActionType.SessionCreationFailed,
@@ -796,7 +796,7 @@ export class SessionRegistry {
 				// Disposal rolled back; continue with the action already in state.
 			}
 		}
-		if (this.#sessions.get(session.uri) !== session) {
+		if (!this.#isTracked(session)) {
 			return;
 		}
 		if (action.type === ActionType.ChatTurnStarted) {
@@ -873,7 +873,7 @@ export class SessionRegistry {
 	async #truncateBeforeCommit(session: LiveSession, turnId: string | undefined, apply: () => void): Promise<void> {
 		const channel = session.chatChannel;
 		const chat = this.#host.store.get(channel) as ChatState | undefined;
-		if (this.#sessions.get(session.uri) !== session || this.#disposals.has(session.sessionId) || !chat) {
+		if (!this.#isTracked(session) || this.#disposals.has(session.sessionId) || !chat) {
 			throw new Error("This session is unavailable");
 		}
 		if (chat.activeTurn) throw new Error("Cannot truncate while a turn is active");
@@ -948,7 +948,7 @@ export class SessionRegistry {
 		} finally {
 			this.#projectingSessions.delete(session.uri);
 		}
-		if (this.#sessions.get(session.uri) !== session) return false;
+		if (!this.#isTracked(session)) return false;
 		this.#publishSummary(session);
 		return true;
 	}
@@ -997,7 +997,7 @@ export class SessionRegistry {
 		};
 		try {
 			const update = this.#operations.run(session.sessionId, () => {
-				if (this.#sessions.get(session.uri) !== session || this.#disposals.has(session.sessionId)) return;
+				if (!this.#isTracked(session) || this.#disposals.has(session.sessionId)) return;
 				const state = this.#host.store.get(session.uri) as SessionState | undefined;
 				if (!state || !(state.status & SessionStatus.IsRead) || state.status & SessionStatus.IsArchived) return;
 				this.#options.metadata.sessions.set(session.sessionId, "read", false);
@@ -1012,6 +1012,11 @@ export class SessionRegistry {
 	#track(session: LiveSession): void {
 		this.#sessions.set(session.uri, session);
 		this.#byChat.set(session.chatChannel, session);
+	}
+
+	/** Whether `session` is still the one tracked under its URI, neither removed nor replaced. */
+	#isTracked(session: LiveSession): boolean {
+		return this.#sessions.get(session.uri) === session;
 	}
 
 	#notifySessionAvailableToAll(session: LiveSession): void {
