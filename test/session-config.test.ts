@@ -228,7 +228,7 @@ describe("model selection", () => {
 		rmSync(metadataDir, { recursive: true, force: true });
 	});
 
-	it("has a model selected before the agent has even started", () => {
+	it("has a model selected before the agent has even started", async () => {
 		// Starting an agent takes seconds. A client that subscribes in the
 		// meantime would otherwise find an empty picker and be unable to send.
 		const host2 = new AhpHost();
@@ -240,7 +240,7 @@ describe("model selection", () => {
 			defaultSelection: () => ({ id: "seeded-model", config: { [THINKING_CONFIG_KEY]: "medium" } }),
 		});
 		const id = randomUUID();
-		registry.create({ channel: sessionUri(id) });
+		await registry.create({ channel: sessionUri(id) });
 
 		const state = host2.store.get(chatUri(id)) as ChatState;
 		assert.deepEqual(state.draft?.model, { id: "seeded-model", config: { [THINKING_CONFIG_KEY]: "medium" } });

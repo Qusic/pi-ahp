@@ -789,7 +789,7 @@ describe("chat driver — backend start", () => {
 		);
 
 		const uri = sessionUri(randomUUID());
-		sessions.create({ channel: uri });
+		await sessions.create({ channel: uri });
 		await eventually("the backend to start", () => calls.length === 2);
 
 		assert.deepEqual(calls, ["subscribe", "start"]);
@@ -817,7 +817,7 @@ describe("chat driver — backend failure", () => {
 		);
 
 		const uri = sessionUri(randomUUID());
-		sessions.create({ channel: uri });
+		await sessions.create({ channel: uri });
 		await eventually(
 			"backend startup failure to reach session state",
 			() => (host.store.get(uri) as SessionState).lifecycle !== SessionLifecycle.Creating,
@@ -836,7 +836,7 @@ describe("chat driver — backend failure", () => {
 		});
 
 		const uri = sessionUri(randomUUID());
-		sessions.create({ channel: uri });
+		await sessions.create({ channel: uri });
 		await eventually(
 			"backend startup failure to reach session state",
 			() => (host.store.get(uri) as SessionState).lifecycle !== SessionLifecycle.Creating,
