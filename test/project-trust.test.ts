@@ -14,6 +14,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { ProjectTrustStore, SessionManager } from "@earendil-works/pi-coding-agent";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { chooseProjectTrust, readProjectTrust } from "../src/pi/project-trust.ts";
+import { useEnvironmentVariable } from "./support/environment.ts";
 
 describe("project trust", () => {
 	let agentDir: string;
@@ -114,39 +115,31 @@ describe("project trust", () => {
 		assert.equal(existsSync(join(agentDir, "trust.json")), false);
 	});
 
-	it("applies the decision before pi loads project extensions", async () => {
-		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-		process.env.PI_CODING_AGENT_DIR = agentDir;
-		const workspaces: string[] = [];
-		try {
-			for (const [saved, shouldLoad] of [
-				[undefined, false],
-				[true, true],
-			] as const) {
-				const cwd = mkdtempSync(join(tmpdir(), "pi-ahp-trust-load-"));
-				workspaces.push(cwd);
-				const marker = join(cwd, "extension-loaded");
-				const extensions = join(cwd, ".pi", "extensions");
-				mkdirSync(extensions, { recursive: true });
-				writeFileSync(
-					join(extensions, "probe.js"),
-					`import { writeFileSync } from "node:fs"; export default function () { writeFileSync(${JSON.stringify(marker)}, "loaded"); }`,
-				);
-				if (saved !== undefined) {
-					store().set(cwd, saved);
-				}
-
-				const backend = await InProcessPiBackend.create({ cwd, sessionManager: SessionManager.inMemory(cwd) });
-				try {
-					assert.equal(existsSync(marker), shouldLoad, `project extension execution with saved=${saved}`);
-				} finally {
-					await backend.dispose();
-				}
+	it("applies the decision before pi loads project extensions", async (t) => {
+		useEnvironmentVariable(t, "PI_CODING_AGENT_DIR", agentDir);
+		for (const [saved, shouldLoad] of [
+			[undefined, false],
+			[true, true],
+		] as const) {
+			const cwd = mkdtempSync(join(tmpdir(), "pi-ahp-trust-load-"));
+			t.after(() => rmSync(cwd, { recursive: true, force: true }));
+			const marker = join(cwd, "extension-loaded");
+			const extensions = join(cwd, ".pi", "extensions");
+			mkdirSync(extensions, { recursive: true });
+			writeFileSync(
+				join(extensions, "probe.js"),
+				`import { writeFileSync } from "node:fs"; export default function () { writeFileSync(${JSON.stringify(marker)}, "loaded"); }`,
+			);
+			if (saved !== undefined) {
+				store().set(cwd, saved);
 			}
-		} finally {
-			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-			for (const cwd of workspaces) rmSync(cwd, { recursive: true, force: true });
+
+			const backend = await InProcessPiBackend.create({ cwd, sessionManager: SessionManager.inMemory(cwd) });
+			try {
+				assert.equal(existsSync(marker), shouldLoad, `project extension execution with saved=${saved}`);
+			} finally {
+				await backend.dispose();
+			}
 		}
 	});
 });

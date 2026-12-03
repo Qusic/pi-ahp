@@ -11,17 +11,13 @@ import { sessionUri } from "../src/core/channels.ts";
 import { closeOnSignal, startHost } from "../src/host/serve.ts";
 import { must } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
+import { useEnvironmentVariable } from "./support/environment.ts";
 import { installSessionEventProbe } from "./support/extension-probe.ts";
 import { usePiEnvironment } from "./support/replay.ts";
 
 it("shuts down every session's extensions when the host closes", async (t) => {
 	const { agentDir, workspace } = usePiEnvironment(t);
-	const previousAhpDir = process.env.PI_AHP_DIR;
-	process.env.PI_AHP_DIR = join(agentDir, "ahp");
-	t.after(() => {
-		if (previousAhpDir === undefined) delete process.env.PI_AHP_DIR;
-		else process.env.PI_AHP_DIR = previousAhpDir;
-	});
+	useEnvironmentVariable(t, "PI_AHP_DIR", join(agentDir, "ahp"));
 	const events = installSessionEventProbe(agentDir);
 
 	const server = await startHost({ host: "127.0.0.1", port: 0, workingDirectory: workspace });

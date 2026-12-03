@@ -10,10 +10,11 @@ import { createPiHost, type PiHost } from "../src/host/pi-host.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { modelSelectionId } from "../src/pi/models.ts";
+import { useEnvironmentVariable } from "./support/environment.ts";
 import { persistentSessionStorage } from "./support/session-storage.ts";
 import { stubBackend } from "./support/stub-backend.ts";
 
-it("advertises extension models and uses pi's configured default", async () => {
+it("advertises extension models and uses pi's configured default", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-model-discovery-"));
 	const workspace = join(root, "workspace");
 	const agentDir = join(root, "agent");
@@ -54,8 +55,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 `,
 	);
 
-	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = agentDir;
+	useEnvironmentVariable(t, "PI_CODING_AGENT_DIR", agentDir);
 	let built: PiHost | undefined;
 	let backend: InProcessPiBackend | undefined;
 	try {
@@ -103,13 +103,11 @@ it("advertises extension models and uses pi's configured default", async () => {
 	} finally {
 		await built?.close();
 		await backend?.dispose();
-		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
 
-it("resolves stale and provider-qualified model selections safely", async () => {
+it("resolves stale and provider-qualified model selections safely", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-model-identity-"));
 	const workspace = join(root, "workspace");
 	const agentDir = join(root, "agent");
@@ -143,8 +141,7 @@ it("resolves stale and provider-qualified model selections safely", async () => 
 `,
 	);
 
-	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = agentDir;
+	useEnvironmentVariable(t, "PI_CODING_AGENT_DIR", agentDir);
 	let backend: InProcessPiBackend | undefined;
 	try {
 		backend = await InProcessPiBackend.create({
@@ -165,8 +162,6 @@ it("resolves stale and provider-qualified model selections safely", async () => 
 		assert.equal(backend.session.thinkingLevel, supportedLevel, "an unsupported thinking level must be ignored");
 	} finally {
 		await backend?.dispose();
-		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(root, { recursive: true, force: true });
 	}
 });

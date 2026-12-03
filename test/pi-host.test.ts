@@ -28,6 +28,7 @@ import { PROJECT_TRUST_KEY } from "../src/pi/session-config.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
 import { must } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
+import { useEnvironmentVariable } from "./support/environment.ts";
 import { writeSessionFixture } from "./support/session-files.ts";
 import { persistentSessionStorage } from "./support/session-storage.ts";
 import { stubBackend } from "./support/stub-backend.ts";
@@ -37,8 +38,7 @@ it("wires product services through createPiHost", async (t) => {
 	const sessionRoot = mkdtempSync(join(tmpdir(), "pi-ahp-composition-sessions-"));
 	// pi's trust store lives here, away from the user's profile.
 	const agentDir = mkdtempSync(join(tmpdir(), "pi-ahp-composition-agent-"));
-	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = agentDir;
+	useEnvironmentVariable(t, "PI_CODING_AGENT_DIR", agentDir);
 	writeFileSync(join(workspace, "notes.md"), "# Notes\n");
 	const metadata = new MetadataStore(join(sessionRoot, "ahp"));
 	const built = await createPiHost({
@@ -151,8 +151,6 @@ it("wires product services through createPiHost", async (t) => {
 		await client.shutdown();
 		await server.close();
 		await built.close();
-		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(workspace, { recursive: true, force: true });
 		rmSync(sessionRoot, { recursive: true, force: true });
 		rmSync(agentDir, { recursive: true, force: true });

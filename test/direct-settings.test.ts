@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { loadDirectListenerSettings, SettingsError } from "../src/host/direct-settings.ts";
+import { useEnvironmentVariable } from "./support/environment.ts";
 
 function fixture(): { path: string; write(value: unknown): void; close(): void } {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-settings-"));
@@ -34,38 +35,20 @@ describe("direct listener settings", () => {
 		}
 	});
 
-	it("roots direct listener settings in PI_AHP_DIR", async () => {
+	it("roots direct listener settings in PI_AHP_DIR", async (t) => {
 		const root = mkdtempSync(join(tmpdir(), "pi-ahp-settings-profile-"));
-		const previous = {
-			PI_AHP_DIR: process.env.PI_AHP_DIR,
-			PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-		};
-		try {
-			process.env.PI_AHP_DIR = join(root, "ahp");
-			// pi's own directory must not move pi-ahp's settings.
-			process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-
-			const settings = await loadDirectListenerSettings();
-			assert.deepEqual(JSON.parse(readFileSync(join(root, "ahp", "settings.json"), "utf8")), settings);
-		} finally {
-			for (const [key, value] of Object.entries(previous)) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-			rmSync(root, { recursive: true, force: true });
-		}
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		useEnvironmentVariable(t, "PI_AHP_DIR", join(root, "ahp"));
+		// pi's own directory must not move pi-ahp's settings.
+		useEnvironmentVariable(t, "PI_CODING_AGENT_DIR", join(root, "agent"));
+		const settings = await loadDirectListenerSettings();
+		assert.deepEqual(JSON.parse(readFileSync(join(root, "ahp", "settings.json"), "utf8")), settings);
 	});
 
-	it("rejects a relative PI_AHP_DIR before creating settings", async () => {
-		const previous = process.env.PI_AHP_DIR;
-		try {
-			for (const value of ["", "relative/ahp", "~/.pi/ahp"]) {
-				process.env.PI_AHP_DIR = value;
-				await assert.rejects(loadDirectListenerSettings(), /PI_AHP_DIR must be an absolute path/u);
-			}
-		} finally {
-			if (previous === undefined) delete process.env.PI_AHP_DIR;
-			else process.env.PI_AHP_DIR = previous;
+	it("rejects a relative PI_AHP_DIR before creating settings", async (t) => {
+		for (const value of ["", "relative/ahp", "~/.pi/ahp"]) {
+			useEnvironmentVariable(t, "PI_AHP_DIR", value);
+			await assert.rejects(loadDirectListenerSettings(), /PI_AHP_DIR must be an absolute path/u);
 		}
 	});
 

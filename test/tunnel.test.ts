@@ -14,6 +14,7 @@ import {
 	PROTOCOL_LABEL,
 	TUNNEL_PORT,
 } from "../src/tunnel/discovery.ts";
+import { useEnvironmentVariable } from "./support/environment.ts";
 
 interface FakeResponse {
 	readonly status?: number | null;
@@ -68,20 +69,14 @@ describe("tunnel discovery contract", () => {
 });
 
 describe("devtunnel account and catalogue", () => {
-	it("reports when the CLI is not installed", () => {
+	it("reports when the CLI is not installed", (t) => {
 		const root = mkdtempSync(join(tmpdir(), "pi-ahp-no-devtunnel-"));
-		const previousPath = process.env.PATH;
-		try {
-			process.env.PATH = root;
-			assert.throws(
-				() => new DevTunnelCli().requireLogin(),
-				(error: unknown) => error instanceof TunnelError && /not found on PATH/u.test(error.message),
-			);
-		} finally {
-			if (previousPath === undefined) delete process.env.PATH;
-			else process.env.PATH = previousPath;
-			rmSync(root, { recursive: true, force: true });
-		}
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		useEnvironmentVariable(t, "PATH", root);
+		assert.throws(
+			() => new DevTunnelCli().requireLogin(),
+			(error: unknown) => error instanceof TunnelError && /not found on PATH/u.test(error.message),
+		);
 	});
 
 	it("requires a logged-in account", () => {

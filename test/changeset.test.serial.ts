@@ -42,6 +42,7 @@ import { SessionRegistry } from "../src/pi/session-registry.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
 import { expectRpcError, must } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
+import { useEnvironmentVariable } from "./support/environment.ts";
 import { startHydratedSessionFixture } from "./support/hydrated-session.ts";
 import { assertValid } from "./support/schema.ts";
 import { persistentSessionManagerFactory, persistentSessionStorage } from "./support/session-storage.ts";
@@ -303,36 +304,23 @@ describe("Git changesets", () => {
 		}
 	});
 
-	it("ignores ambient Git repository overrides", async () => {
+	it("ignores ambient Git repository overrides", async (t) => {
 		const other = mkdtempSync(join(tmpdir(), "pi-ahp-other-git-"));
+		t.after(() => rmSync(other, { recursive: true, force: true }));
 		git(other, "init", "-q");
-		const previous = {
-			GIT_DIR: process.env.GIT_DIR,
-			GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
-			GIT_WORK_TREE: process.env.GIT_WORK_TREE,
-		};
-		try {
-			process.env.GIT_DIR = join(other, ".git");
-			process.env.GIT_INDEX_FILE = join(other, "foreign-index");
-			process.env.GIT_WORK_TREE = other;
-			const inspected = await new GitChanges().inspect(workspace);
-			assert.equal(inspected?.repositoryRoot, realpathSync(workspace));
-		} finally {
-			for (const [key, value] of Object.entries(previous)) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-			rmSync(other, { recursive: true, force: true });
-		}
+		useEnvironmentVariable(t, "GIT_DIR", join(other, ".git"));
+		useEnvironmentVariable(t, "GIT_INDEX_FILE", join(other, "foreign-index"));
+		useEnvironmentVariable(t, "GIT_WORK_TREE", other);
+		const inspected = await new GitChanges().inspect(workspace);
+		assert.equal(inspected?.repositoryRoot, realpathSync(workspace));
 	});
 
-	it("omits changesets when Git is unavailable", async () => {
+	it("omits changesets when Git is unavailable", async (t) => {
 		const directory = mkdtempSync(join(tmpdir(), "pi-ahp-changeset-no-git-"));
 		const emptyPath = mkdtempSync(join(tmpdir(), "pi-ahp-empty-path-"));
 		const session = sessionUri(randomUUID());
-		const previousPath = process.env.PATH;
+		useEnvironmentVariable(t, "PATH", emptyPath);
 		try {
-			process.env.PATH = emptyPath;
 			await client.request("createSession", {
 				channel: session,
 				workingDirectories: [pathToFileURL(directory).toString()],
@@ -340,7 +328,6 @@ describe("Git changesets", () => {
 			await built.changesets.attach(must(built.sessions.get(session)));
 			assert.equal((built.host.store.get(session) as SessionState).changesets, undefined);
 		} finally {
-			process.env.PATH = previousPath;
 			if (built.sessions.has(session)) await client.request("disposeSession", { channel: session });
 			rmSync(directory, { recursive: true, force: true });
 			rmSync(emptyPath, { recursive: true, force: true });
