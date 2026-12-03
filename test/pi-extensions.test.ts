@@ -1,11 +1,13 @@
-/** pi's extensions in a real session, started and stopped with its backend. */
+/** pi's extensions in a real session, its built-in ones included, started and stopped with its backend. */
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
+import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
+import { eventually } from "./support/async.ts";
 import { installSessionEventProbe } from "./support/extension-probe.ts";
 import { usePiEnvironment } from "./support/replay.ts";
 
@@ -57,3 +59,65 @@ it("logs pi's diagnostics and extension errors", async (t) => {
 	assert.match(logged[1] ?? "", /^error: .*\/extensions\/broken\.js: .*cannot load$/u);
 	assert.equal(logged[2], `error: ${join(extensions, "failing.js")} in session_start: cannot start`);
 });
+
+it("loads pi's built-in codemode and tool_search", async (t) => {
+	const { workspace } = usePiEnvironment(t);
+
+	const backend = await InProcessPiBackend.create({
+		cwd: workspace,
+		sessionManager: SessionManager.inMemory(workspace),
+	});
+	const names = backend.session.getAllTools().map((tool) => tool.name);
+	await backend.dispose();
+
+	const missing = ["codemode", "tool_search"].filter((name) => !names.includes(name));
+	assert.deepEqual(missing, []);
+});
+
+it("serves MCP tools in a session and stops their servers with it", async (t) => {
+	const { agentDir, workspace } = usePiEnvironment(t);
+	const pidFile = join(workspace, "server.pid");
+	const server = join(import.meta.dirname, "fixtures", "mcp-echo-server.mjs");
+	writeFileSync(
+		join(agentDir, "mcp.json"),
+		JSON.stringify({
+			mcpServers: { probe: { command: process.execPath, args: [server, pidFile], exposure: "direct" } },
+		}),
+	);
+	const manager = SessionManager.inMemory(workspace);
+	const backend = await InProcessPiBackend.create({ cwd: workspace, sessionManager: manager });
+	let pid = 0;
+	try {
+		const faux = createFauxCore({});
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("mcp__probe__echo", { text: "hello" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("Done."),
+		]);
+		backend.session.agent.streamFunction = faux.stream as never;
+
+		await backend.start();
+		await backend.prompt("Echo hello");
+
+		const results = manager
+			.getEntries()
+			.flatMap((entry) => (entry.type === "message" && entry.message.role === "toolResult" ? [entry.message] : []));
+		assert.deepEqual(
+			results.map(({ toolName, content, isError }) => ({ toolName, content, isError })),
+			[{ toolName: "mcp__probe__echo", content: [{ type: "text", text: "echo: hello" }], isError: false }],
+		);
+		pid = Number(readFileSync(pidFile, "utf8"));
+		assert.equal(isRunning(pid), true);
+	} finally {
+		await backend.dispose();
+	}
+	await eventually("the MCP server to exit", () => !isRunning(pid));
+});
+
+function isRunning(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}

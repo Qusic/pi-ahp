@@ -3,9 +3,25 @@
 import {
 	type AgentSessionServices,
 	createAgentSessionServices,
+	createCodemodeExtension,
+	createMcpExtension,
+	createToolSearchExtension,
+	type InlineExtension,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { readProjectTrust } from "./project-trust.ts";
+
+/**
+ * The built-in extensions pi's CLI loads and SDK sessions do not, named and
+ * flagged as the CLI lists them: `-builtin:<name>` in settings disables one,
+ * and an extension that registers the same tool or command replaces it. pi
+ * does not export the fourth, llama.cpp.
+ */
+const BUILT_IN_EXTENSIONS: InlineExtension[] = [
+	{ name: "codemode", factory: createCodemodeExtension(), replaceable: true, builtin: true },
+	{ name: "tool-search", factory: createToolSearchExtension(), replaceable: true, builtin: true },
+	{ name: "mcp", factory: createMcpExtension(), replaceable: true, builtin: true },
+];
 
 /** Builds pi's services for `cwd`, logging its diagnostics and, as its CLI does, extensions that failed to load. */
 export async function createPiServices(cwd: string, log?: (message: string) => void): Promise<AgentSessionServices> {
@@ -15,6 +31,7 @@ export async function createPiServices(cwd: string, log?: (message: string) => v
 	const services = await createAgentSessionServices({
 		cwd,
 		settingsManager: SettingsManager.create(cwd, undefined, { projectTrusted: trusted }),
+		resourceLoaderOptions: { extensionFactories: BUILT_IN_EXTENSIONS },
 	});
 	for (const { type, message } of services.diagnostics) log?.(`${type}: ${message}`);
 	const extensions = services.resourceLoader.getExtensions();
