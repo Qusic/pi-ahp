@@ -49,8 +49,11 @@ export interface PiHost {
 	readonly catalogue: PiSessionCatalogue;
 	readonly changesets: ChangesetService;
 	readonly watches: ResourceWatchService;
-	readonly terminals: { shutdown(): void };
-	readonly webhooks: { dispose(): void };
+	/**
+	 * Stops what the host started. Call it once no client can reach the host,
+	 * or one could start something new.
+	 */
+	close(): Promise<void>;
 }
 
 /**
@@ -209,5 +212,16 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		},
 	});
 
-	return { host, sessions, catalogue, changesets, watches, terminals, webhooks };
+	return {
+		host,
+		sessions,
+		catalogue,
+		changesets,
+		watches,
+		async close() {
+			terminals.shutdown();
+			webhooks.dispose();
+			await Promise.all([changesets.dispose(), watches.dispose()]);
+		},
+	};
 }

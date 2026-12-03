@@ -36,13 +36,7 @@ export interface ServeOptions {
 
 export async function startHost(options: ServeOptions): Promise<RunningServer> {
 	const metadata = new MetadataStore(getAhpDir());
-	const {
-		host: ahpHost,
-		changesets,
-		terminals,
-		watches,
-		webhooks,
-	} = await createPiHost({
+	const piHost = await createPiHost({
 		serverInfo: { name: NAME, version: VERSION },
 		defaultDirectory: pathToFileUri(options.workingDirectory),
 		workingDirectory: options.workingDirectory,
@@ -51,7 +45,7 @@ export async function startHost(options: ServeOptions): Promise<RunningServer> {
 		...(options.log ? { log: options.log } : {}),
 	});
 
-	const server = await serveWebSocket(ahpHost, {
+	const server = await serveWebSocket(piHost.host, {
 		host: options.host,
 		port: options.port,
 		...(options.connectionToken ? { connectionToken: options.connectionToken } : {}),
@@ -60,9 +54,8 @@ export async function startHost(options: ServeOptions): Promise<RunningServer> {
 	return {
 		...server,
 		async close() {
-			terminals.shutdown();
-			webhooks.dispose();
-			await Promise.all([server.close(), changesets.dispose(), watches.dispose()]);
+			await server.close();
+			await piHost.close();
 		},
 	};
 }

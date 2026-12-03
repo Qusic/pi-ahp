@@ -6,7 +6,7 @@ import { it } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ChatState, RootState } from "@microsoft/agent-host-protocol";
 import { chatUri, sessionUri } from "../src/core/channels.ts";
-import { createPiHost } from "../src/host/pi-host.ts";
+import { createPiHost, type PiHost } from "../src/host/pi-host.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { modelSelectionId } from "../src/pi/models.ts";
@@ -56,6 +56,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = agentDir;
+	let built: PiHost | undefined;
 	let backend: InProcessPiBackend | undefined;
 	try {
 		const selection = {
@@ -64,7 +65,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 		};
 		const sessionRoot = join(agentDir, "sessions");
 		const metadata = new MetadataStore(join(root, "ahp"));
-		const { host, sessions } = await createPiHost({
+		built = await createPiHost({
 			workingDirectory: workspace,
 			sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 			metadata,
@@ -72,6 +73,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 			// No `currentSelection`: the draft can only get pi's default from the seed.
 			createBackend: () => stubBackend(),
 		});
+		const { host, sessions } = built;
 		const rootState = host.store.get("ahp-root://") as RootState;
 		const advertised = Object.fromEntries(
 			(rootState.agents[0]?.models ?? []).map((model) => [
@@ -99,6 +101,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 		assert.equal(backend.session.thinkingLevel, "max");
 		await sessions.dispose(sessionUri(id));
 	} finally {
+		await built?.close();
 		backend?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

@@ -199,8 +199,7 @@ describe("live turn", { skip: LIVE ? false : SKIP_REASON }, () => {
 		try {
 			await client?.shutdown();
 			await server?.close();
-			built?.terminals.shutdown();
-			await Promise.all([built?.changesets.dispose(), built?.watches.dispose()]);
+			await built?.close();
 		} finally {
 			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

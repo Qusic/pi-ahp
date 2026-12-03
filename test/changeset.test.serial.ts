@@ -115,8 +115,7 @@ describe("Git changesets", () => {
 	after(async () => {
 		await client.shutdown();
 		await server.close();
-		built.terminals.shutdown();
-		await Promise.all([built.changesets.dispose(), built.watches.dispose()]);
+		await built.close();
 		rmSync(workspace, { recursive: true, force: true });
 		rmSync(sessionRoot, { recursive: true, force: true });
 	});
@@ -446,8 +445,7 @@ it("resumes changeset updates when durable session deletion fails", async () => 
 	} finally {
 		await client.shutdown();
 		await server.close();
-		built.terminals.shutdown();
-		await Promise.all([built.changesets.dispose(), built.watches.dispose()]);
+		await built.close();
 		rmSync(workspace, { recursive: true, force: true });
 		rmSync(sessionRoot, { recursive: true, force: true });
 	}

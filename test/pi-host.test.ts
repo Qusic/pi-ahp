@@ -150,9 +150,7 @@ it("wires product services through createPiHost", async (t) => {
 	} finally {
 		await client.shutdown();
 		await server.close();
-		built.terminals.shutdown();
-		built.webhooks.dispose();
-		await Promise.all([built.changesets.dispose(), built.watches.dispose()]);
+		await built.close();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(workspace, { recursive: true, force: true });
@@ -170,9 +168,7 @@ it("restores persisted archive in cold and live summaries, and on the chat, with
 		try {
 			await client?.shutdown();
 			await server?.close();
-			built?.terminals.shutdown();
-			built?.webhooks.dispose();
-			if (built) await Promise.all([built.changesets.dispose(), built.watches.dispose()]);
+			await built?.close();
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
