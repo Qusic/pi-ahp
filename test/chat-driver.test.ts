@@ -843,8 +843,10 @@ describe("chat driver — backend failure", () => {
 		);
 
 		const state = host.store.get(uri) as SessionState;
-		assert.equal(state.lifecycle, SessionLifecycle.Failed);
-		assert.match(state.creationError?.message ?? "", /no credentials/);
+		assert.deepEqual(
+			{ lifecycle: state.lifecycle, error: state.creationError?.message },
+			{ lifecycle: SessionLifecycle.Failed, error: "no credentials" },
+		);
 	});
 
 	it("closes the turn when prompt() rejects before any agent event", async (t) => {
