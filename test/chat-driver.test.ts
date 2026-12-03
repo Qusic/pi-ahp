@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, type ImageContent } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
@@ -36,13 +36,14 @@ import { chatUri, sessionUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import { ChatDriver, type PiBackend } from "../src/pi/chat-driver.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
-import { SessionRegistry } from "../src/pi/session-registry.ts";
+import { type BackendFactory, SessionRegistry } from "../src/pi/session-registry.ts";
 import { serveWebSocket } from "../src/transport/websocket.ts";
 import { userTurnStarted } from "./support/actions.ts";
 import { must, turnError } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
 import { ONE_PIXEL_PNG } from "./support/images.ts";
 import { inMemorySessionManagerFactory } from "./support/session-storage.ts";
+import { stubBackend } from "./support/stub-backend.ts";
 
 /**
  * A backend that records prompts and replays a scripted event sequence for each
@@ -755,19 +756,25 @@ describe("chat driver", () => {
 	});
 });
 
+/** A registry on a host of its own, for tests that bring their own backend. */
+function startRegistry(t: TestContext, createBackend: BackendFactory): { host: AhpHost; sessions: SessionRegistry } {
+	const metadataDir = mkdtempSync(join(tmpdir(), "pi-ahp-registry-metadata-"));
+	t.after(() => rmSync(metadataDir, { recursive: true, force: true }));
+	const host = new AhpHost();
+	installRootChannel(host, []);
+	const sessions = new SessionRegistry({
+		host,
+		metadata: new MetadataStore(metadataDir),
+		createSessionManager: inMemorySessionManagerFactory,
+		createBackend,
+	});
+	return { host, sessions };
+}
+
 describe("chat driver — backend failure", () => {
 	it("marks the session failed when the backend cannot start", async (t) => {
-		const metadataDir = mkdtempSync(join(tmpdir(), "pi-ahp-failed-metadata-"));
-		t.after(() => rmSync(metadataDir, { recursive: true, force: true }));
-		const host = new AhpHost();
-		installRootChannel(host, []);
-		const sessions = new SessionRegistry({
-			host,
-			metadata: new MetadataStore(metadataDir),
-			createSessionManager: inMemorySessionManagerFactory,
-			createBackend: () => {
-				throw new Error("no credentials");
-			},
+		const { host, sessions } = startRegistry(t, () => {
+			throw new Error("no credentials");
 		});
 
 		const uri = sessionUri(randomUUID());
@@ -783,22 +790,9 @@ describe("chat driver — backend failure", () => {
 	});
 
 	it("closes the turn when prompt() rejects before any agent event", async (t) => {
-		const metadataDir = mkdtempSync(join(tmpdir(), "pi-ahp-prompt-metadata-"));
-		t.after(() => rmSync(metadataDir, { recursive: true, force: true }));
-		const host = new AhpHost();
-		installRootChannel(host, []);
-		const backend: PiBackend = {
-			subscribe: () => () => {},
-			prompt: () => Promise.reject(new Error("model unavailable")),
-			steer: async () => "queued",
-			abort: () => Promise.resolve(),
-		};
-		const sessions = new SessionRegistry({
-			host,
-			metadata: new MetadataStore(metadataDir),
-			createBackend: () => backend,
-			createSessionManager: inMemorySessionManagerFactory,
-		});
+		const { host, sessions } = startRegistry(t, () =>
+			stubBackend({ prompt: () => Promise.reject(new Error("model unavailable")) }),
+		);
 		host.serve({
 			sessions: {
 				create: (params) => sessions.create(params),
@@ -851,13 +845,7 @@ describe("chat driver — prompt settlement", () => {
 		const chat = chatUri(randomUUID());
 		const host = new AhpHost();
 		host.store.create(chat, initialChatState(chat, "Test chat"));
-		const backend: PiBackend = {
-			subscribe: () => () => undefined,
-			prompt: async () => undefined,
-			steer: async () => "queued",
-			abort: async () => undefined,
-		};
-		const driver = new ChatDriver({ host, chatChannel: chat, backend });
+		const driver = new ChatDriver({ host, chatChannel: chat, backend: stubBackend() });
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("handled", "/command", new Date().toISOString());
 		host.dispatchServerAction(chat, started);
@@ -873,7 +861,7 @@ describe("chat driver — prompt settlement", () => {
 		host.store.create(chat, initialChatState(chat, "Test chat"));
 		const anchors: string[] = [];
 		let notify!: (event: AgentSessionEvent) => void;
-		const backend: PiBackend = {
+		const backend = stubBackend({
 			subscribe: (listener) => {
 				notify = listener;
 				return () => undefined;
@@ -892,9 +880,7 @@ describe("chat driver — prompt settlement", () => {
 				])
 					notify(event as AgentSessionEvent);
 			},
-			steer: async () => "queued",
-			abort: async () => undefined,
-		};
+		});
 		const driver = new ChatDriver({ host, chatChannel: chat, backend, recordTurnAnchor: (id) => anchors.push(id) });
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("initial", "first", new Date().toISOString());
@@ -914,7 +900,7 @@ describe("chat driver — prompt settlement", () => {
 		const host = new AhpHost();
 		host.store.create(chat, initialChatState(chat, "Test chat"));
 		let notify!: (event: AgentSessionEvent) => void;
-		const backend: PiBackend = {
+		const backend = stubBackend({
 			subscribe: (listener) => {
 				notify = listener;
 				return () => undefined;
@@ -923,9 +909,7 @@ describe("chat driver — prompt settlement", () => {
 				notify({ type: "agent_settled", aborted: false });
 				throw new Error("prompt failed after settlement");
 			},
-			steer: async () => "queued",
-			abort: async () => undefined,
-		};
+		});
 		const driver = new ChatDriver({ host, chatChannel: chat, backend });
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("settled-rejection", "hello", new Date().toISOString());
@@ -944,7 +928,7 @@ describe("chat driver — prompt settlement", () => {
 		host.store.create(chat, initialChatState(chat, "Test chat"));
 		let notify!: (event: AgentSessionEvent) => void;
 		let release!: () => void;
-		const backend: PiBackend = {
+		const backend = stubBackend({
 			subscribe: (listener) => {
 				notify = listener;
 				return () => undefined;
@@ -955,9 +939,8 @@ describe("chat driver — prompt settlement", () => {
 					release = resolve;
 				});
 			},
-			steer: async () => "queued",
 			abort: async () => release?.(),
-		};
+		});
 		const driver = new ChatDriver({ host, chatChannel: chat, backend });
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("pending-promise", "hello", new Date().toISOString());

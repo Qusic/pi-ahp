@@ -23,7 +23,6 @@ import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 import { installRootChannel } from "../src/channels/root.ts";
 import { chatUri, sessionUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
-import type { PiBackend } from "../src/pi/chat-driver.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { PiSessionCatalogue } from "../src/pi/session-catalogue.ts";
@@ -33,6 +32,7 @@ import { type RunningServer, serveWebSocket } from "../src/transport/websocket.t
 import { must } from "./support/assertions.ts";
 import { fixtureSessionDirectory } from "./support/session-files.ts";
 import { persistentSessionManagerFactory } from "./support/session-storage.ts";
+import { stubBackend } from "./support/stub-backend.ts";
 
 /** Complete turns on one Pi branch, with stable entry ids for paging tests. */
 function writeSession(root: string, id: string, cwd: string, turnCount = 2, lastUserOnly = false): string[] {
@@ -98,13 +98,9 @@ async function startFixture(
 		host,
 		metadata,
 		defaultWorkingDirectory: workspace,
-		createBackend: (session): PiBackend => {
+		createBackend: (session) => {
 			backendCreations += 1;
-			return {
-				subscribe: () => () => {},
-				prompt: async () => {},
-				steer: async () => "queued",
-				abort: async () => {},
+			return stubBackend({
 				truncate: async (entryId) => {
 					truncated.push(entryId);
 					truncateStarted.resolve();
@@ -122,7 +118,7 @@ async function startFixture(
 					}
 					return manager.getLeafId() === leaf;
 				},
-			};
+			});
 		},
 		createSessionManager: persistentSessionManagerFactory(root),
 	});

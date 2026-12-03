@@ -28,6 +28,7 @@ import type { PiBackend } from "../src/pi/chat-driver.ts";
 import type { BackendFactory } from "../src/pi/session-registry.ts";
 import { nextClientId, startHarness } from "./harness.ts";
 import { must } from "./support/assertions.ts";
+import { stubBackend } from "./support/stub-backend.ts";
 
 const START = "2025-01-01T00:00:00.000Z";
 const END = "2025-01-01T00:00:01.000Z";
@@ -135,13 +136,7 @@ async function fixture(t: TestContext, createBackend?: BackendFactory) {
 		sessionRoot: join(root, "sessions"),
 		workingDirectory: root,
 		createBackend:
-			createBackend ??
-			(() => ({
-				subscribe: () => () => {},
-				prompt: () => prompt.promise,
-				steer: async () => "queued",
-				abort: async () => prompt.resolve(),
-			})),
+			createBackend ?? (() => stubBackend({ prompt: () => prompt.promise, abort: async () => prompt.resolve() })),
 	});
 	t.after(async () => {
 		prompt.resolve();

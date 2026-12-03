@@ -25,6 +25,7 @@ import type { BackendFactory, SessionFileDeletionResult } from "../src/pi/sessio
 import { type Harness, nextClientId, startHarness } from "./harness.ts";
 import { expectRpcError, must } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
+import { stubBackend } from "./support/stub-backend.ts";
 
 interface DisposalFixture {
 	readonly harness: Harness;
@@ -178,8 +179,7 @@ describe("session disposal", () => {
 		let aborted = false;
 		let disposed = false;
 		let deleteSawQuiescence = false;
-		const backend: PiBackend = {
-			subscribe: () => () => undefined,
+		const backend = stubBackend({
 			prompt: async () => {
 				await new Promise<void>((resolve) => {
 					promptStarted = true;
@@ -187,7 +187,6 @@ describe("session disposal", () => {
 				});
 				promptSettled = true;
 			},
-			steer: async () => "queued",
 			abort: async () => {
 				aborted = true;
 				releasePrompt?.();
@@ -196,7 +195,7 @@ describe("session disposal", () => {
 				disposed = true;
 				throw new Error("cleanup failed after deletion");
 			},
-		};
+		});
 		const fixture = await startDisposalFixture({
 			createBackend: () => backend,
 			deleteFile: () => {
@@ -246,7 +245,7 @@ describe("session disposal", () => {
 		let releasePrompt: (() => void) | undefined;
 		let promptSettled = false;
 		let deletionAttempts = 0;
-		const backend: PiBackend = {
+		const backend = stubBackend({
 			subscribe: (listener) => {
 				listeners.add(listener);
 				return () => listeners.delete(listener);
@@ -260,14 +259,13 @@ describe("session disposal", () => {
 					promptSettled = true;
 				}
 			},
-			steer: async () => "queued",
 			abort: async () => {
 				for (const listener of listeners) listener({ type: "agent_settled" } as AgentSessionEvent);
 				releasePrompt?.();
 				await abortFailure.promise;
 				throw new Error("abort failed");
 			},
-		};
+		});
 		const fixture = await startDisposalFixture({
 			createBackend: () => backend,
 			deleteFile: () => {
@@ -319,8 +317,7 @@ describe("session disposal", () => {
 		let selecting = false;
 		let aborting = false;
 		let prompts = 0;
-		const backend: PiBackend = {
-			subscribe: () => () => undefined,
+		const backend = stubBackend({
 			selectModel: async () => {
 				selecting = true;
 				await selection.promise;
@@ -328,13 +325,12 @@ describe("session disposal", () => {
 			prompt: async () => {
 				prompts += 1;
 			},
-			steer: async () => "queued",
 			abort: async () => {
 				aborting = true;
 				await abort.promise;
 				throw new Error("abort failed");
 			},
-		};
+		});
 		const fixture = await startDisposalFixture({ createBackend: () => backend });
 		try {
 			const { uri, chat } = await createReadySession(fixture);
@@ -376,8 +372,7 @@ describe("session disposal", () => {
 		});
 		let prompts = 0;
 		let deletionAttempts = 0;
-		const backend: PiBackend = {
-			subscribe: () => () => undefined,
+		const backend = stubBackend({
 			selectModel: async () => {
 				selectionStarted = true;
 				await selection;
@@ -386,9 +381,7 @@ describe("session disposal", () => {
 			prompt: async () => {
 				prompts += 1;
 			},
-			steer: async () => "queued",
-			abort: async () => undefined,
-		};
+		});
 		const fixture = await startDisposalFixture({
 			createBackend: () => backend,
 			deleteFile: () => {
@@ -437,15 +430,13 @@ describe("session disposal", () => {
 			const uri = sessionUri(randomUUID());
 			await fixture.client.request("createSession", { channel: uri });
 			await fixture.client.request("disposeSession", { channel: uri });
-			finishStart({
-				subscribe: () => () => undefined,
-				prompt: async () => undefined,
-				steer: async () => "queued",
-				abort: async () => undefined,
-				dispose: () => {
-					backendDisposals += 1;
-				},
-			});
+			finishStart(
+				stubBackend({
+					dispose: () => {
+						backendDisposals += 1;
+					},
+				}),
+			);
 			await eventually("the late backend to be disposed", () => backendDisposals === 1);
 
 			assert.equal(backendDisposals, 1);

@@ -30,6 +30,7 @@ import { must } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
 import { writeSessionFixture } from "./support/session-files.ts";
 import { persistentSessionStorage } from "./support/session-storage.ts";
+import { stubBackend } from "./support/stub-backend.ts";
 
 it("wires product services through createPiHost", async (t) => {
 	const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-composition-"));
@@ -46,12 +47,7 @@ it("wires product services through createPiHost", async (t) => {
 		modelRuntime: { getAvailable: async () => [], getProvider: () => undefined },
 		sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 		metadata,
-		createBackend: () => ({
-			subscribe: () => () => {},
-			prompt: async () => {},
-			steer: async () => "queued",
-			abort: async () => {},
-		}),
+		createBackend: () => stubBackend(),
 		deleteFile: () => ({ ok: true }),
 	});
 	const server = await serveWebSocket(built.host, { host: "127.0.0.1", port: 0 });

@@ -11,6 +11,7 @@ import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { modelSelectionId } from "../src/pi/models.ts";
 import { persistentSessionStorage } from "./support/session-storage.ts";
+import { stubBackend } from "./support/stub-backend.ts";
 
 it("advertises extension models and uses pi's configured default", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-model-discovery-"));
@@ -69,12 +70,7 @@ it("advertises extension models and uses pi's configured default", async () => {
 			metadata,
 			deleteFile: () => ({ ok: true }),
 			// No `currentSelection`: the draft can only get pi's default from the seed.
-			createBackend: () => ({
-				subscribe: () => () => {},
-				prompt: async () => {},
-				steer: async () => "queued",
-				abort: async () => {},
-			}),
+			createBackend: () => stubBackend(),
 		});
 		const rootState = host.store.get("ahp-root://") as RootState;
 		const advertised = Object.fromEntries(
