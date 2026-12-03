@@ -4,7 +4,7 @@
  */
 
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
-import { createAgentSessionServices, type ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { CreateSessionParams, ModelSelection, URI } from "@microsoft/agent-host-protocol";
 import { installRootChannel } from "../channels/root.ts";
 import { sessionUri } from "../core/channels.ts";
@@ -16,9 +16,9 @@ import { InProcessPiBackend } from "../pi/in-process-backend.ts";
 import type { MetadataStore } from "../pi/metadata-store.ts";
 import { buildAgentInfo, modelSelectionId, THINKING_CONFIG_KEY } from "../pi/models.ts";
 import { ParcelWatchPool } from "../pi/parcel-watch-pool.ts";
-import { readProjectTrust } from "../pi/project-trust.ts";
 import { ResourceService } from "../pi/resource-service.ts";
 import { ResourceWatchService } from "../pi/resource-watch.ts";
+import { createPiServices } from "../pi/services.ts";
 import type { PiSessionCatalogue } from "../pi/session-catalogue.ts";
 import { SessionConfigService } from "../pi/session-config.ts";
 import { SessionHydrator } from "../pi/session-hydrator.ts";
@@ -74,11 +74,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 	} else {
 		// Package extensions can register providers; the bare ModelRuntime cannot
 		// see them until the standard service loader flushes those registrations.
-		const { trusted } = readProjectTrust(workingDirectory);
-		const services = await createAgentSessionServices({
-			cwd: workingDirectory,
-			settingsManager: SettingsManager.create(workingDirectory, undefined, { projectTrusted: trusted }),
-		});
+		const services = await createPiServices(workingDirectory);
 		modelRuntime = services.modelRuntime;
 		settingsManager = services.settingsManager;
 		for (const diagnostic of services.diagnostics) {

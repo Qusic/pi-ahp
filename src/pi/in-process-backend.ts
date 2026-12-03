@@ -15,15 +15,13 @@ import {
 	type AgentSession,
 	type AgentSessionEvent,
 	createAgentSessionFromServices,
-	createAgentSessionServices,
 	type SessionManager,
-	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ModelSelection } from "@microsoft/agent-host-protocol";
 import type { PiBackend } from "./chat-driver.ts";
 import { prepareImagesForPi } from "./image-input.ts";
 import { findModelBySelectionId, modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
-import { readProjectTrust } from "./project-trust.ts";
+import { createPiServices } from "./services.ts";
 
 export interface InProcessBackendOptions {
 	readonly cwd: string;
@@ -46,13 +44,7 @@ export class InProcessPiBackend implements PiBackend {
 	}
 
 	static async create(options: InProcessBackendOptions): Promise<InProcessPiBackend> {
-		// SDK session construction defaults projectTrusted to true and does not run
-		// the CLI's trust prompt, so pass the folder's decision explicitly.
-		const { trusted } = readProjectTrust(options.cwd);
-		const services = await createAgentSessionServices({
-			cwd: options.cwd,
-			settingsManager: SettingsManager.create(options.cwd, undefined, { projectTrusted: trusted }),
-		});
+		const services = await createPiServices(options.cwd);
 		const { session } = await createAgentSessionFromServices({ services, sessionManager: options.sessionManager });
 		return new InProcessPiBackend(session);
 	}
