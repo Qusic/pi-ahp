@@ -60,14 +60,8 @@ export interface LiveSession {
 	readonly chatChannel: URI;
 	/** Present once a backend is attached; absent while the session is storage-only. */
 	driver?: ChatDriver;
-	/**
-	 * In-flight backend attach, so concurrent actions wait on one attempt.
-	 *
-	 * Explicitly `| undefined` rather than only optional: it is cleared by
-	 * assignment when the attempt settles, which `exactOptionalPropertyTypes`
-	 * distinguishes from never having been set.
-	 */
-	attaching?: Promise<void> | undefined;
+	/** In-flight backend attach, so concurrent actions wait on one attempt. */
+	attaching?: Promise<void>;
 	/**
 	 * Turn id → the pi session entry that turn ends on.
 	 *
@@ -592,7 +586,7 @@ export class SessionRegistry {
 			return session.attaching;
 		}
 		session.attaching = this.#startBackend(session).finally(() => {
-			session.attaching = undefined;
+			delete session.attaching;
 		});
 		return session.attaching;
 	}
