@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -168,6 +168,28 @@ describe("in-process pi navigation", () => {
 			manager.appendMessage(fauxAssistantMessage("later"));
 			assert.equal(await backend.truncate(reply), true);
 			assert.equal(manager.getLeafId(), reply);
+		} finally {
+			await backend?.dispose();
+		}
+	});
+
+	it("reports an extension's veto", async (t) => {
+		const { agentDir, workspace } = usePiEnvironment(t);
+		mkdirSync(join(agentDir, "extensions"));
+		writeFileSync(
+			join(agentDir, "extensions", "veto.js"),
+			`export default function (pi) { pi.on("session_before_tree", () => ({ cancel: true })); }`,
+		);
+		let backend: InProcessPiBackend | undefined;
+		try {
+			const manager = SessionManager.inMemory(workspace);
+			backend = await InProcessPiBackend.create({ cwd: workspace, sessionManager: manager });
+			await backend.start();
+			manager.appendMessage({ role: "user", content: "first", timestamp: 0 });
+			const reply = manager.appendMessage(fauxAssistantMessage("answered"));
+			const next = manager.appendMessage({ role: "user", content: "next", timestamp: 0 });
+			assert.equal(await backend.truncate(reply), false);
+			assert.equal(manager.getLeafId(), next);
 		} finally {
 			await backend?.dispose();
 		}
