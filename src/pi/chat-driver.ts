@@ -229,19 +229,7 @@ export class ChatDriver {
 
 	/** Asks the agent to move its conversation back to `entryId`. */
 	truncate(entryId: string): Promise<boolean> {
-		return this.#track(this.#truncate(entryId));
-	}
-
-	async #truncate(entryId: string): Promise<boolean> {
-		if (!this.#backend.truncate) {
-			return false;
-		}
-		try {
-			return await this.#backend.truncate(entryId);
-		} catch (error) {
-			this.#log?.(`truncate failed: ${String(error)}`);
-			return false;
-		}
+		return this.#track(this.#backend.truncate?.(entryId) ?? Promise.resolve(false));
 	}
 
 	// ── Client actions ──────────────────────────────────────────────────────

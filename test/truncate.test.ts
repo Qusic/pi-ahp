@@ -297,7 +297,11 @@ describe("chat/truncated", () => {
 	});
 
 	it("rejects a backend veto or failure before reducing the client action", async () => {
-		for (const options of [{ acceptTruncate: false }, { truncateError: new Error("extension veto") }]) {
+		const cases = [
+			{ options: { acceptTruncate: false }, reason: "Could not truncate: The agent refused truncation" },
+			{ options: { truncateError: new Error("navigation failed") }, reason: "Could not truncate: navigation failed" },
+		];
+		for (const { options, reason } of cases) {
 			const fresh = await startFixture(options);
 			try {
 				const chat = chatUri(fresh.sessionId);
@@ -313,7 +317,7 @@ describe("chat/truncated", () => {
 
 				const { value } = await subscription.next();
 				assert.equal(value?.type, "action");
-				assert.match(value.params.rejectionReason ?? "", /refused truncation/i);
+				assert.equal(value.params.rejectionReason, reason);
 				const next = must((await subscription.next()).value);
 				assert.equal(next.type, "action");
 				assert.equal(next.params.action.type, ActionType.ChatDraftChanged);
