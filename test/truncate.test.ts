@@ -289,7 +289,7 @@ describe("chat/truncated", () => {
 
 			const { value } = await subscription.next();
 			assert.equal(value?.type, "action");
-			assert.match(value.params.rejectionReason ?? "", /effect denied/);
+			assert.equal(value.params.rejectionReason, `Could not apply ${ActionType.ChatTruncated}: effect denied`);
 			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 2);
 			assert.equal(fresh.backendCreations, 0);
 			assert.deepEqual(fresh.truncated, []);
@@ -391,7 +391,7 @@ describe("chat/truncated", () => {
 
 			const { value } = await subscription.next();
 			assert.equal(value?.type, "action");
-			assert.match(value.params.rejectionReason ?? "", /turn is active/);
+			assert.equal(value.params.rejectionReason, "Cannot truncate while a turn is active");
 			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 2);
 			assert.equal((fresh.host.store.get(chat) as ChatState).activeTurn?.id, "ongoing");
 			assert.deepEqual(fresh.truncated, []);
@@ -414,7 +414,10 @@ describe("chat/truncated", () => {
 			fresh.client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: must(turns[1]).id });
 			const rejected = must((await subscription.next()).value);
 			assert.equal(rejected.type, "action");
-			assert.match(rejected.params.rejectionReason ?? "", /Cannot truncate/);
+			assert.equal(
+				rejected.params.rejectionReason,
+				`Cannot truncate: turn ${must(turns[1]).id} is not in the chat's loaded history`,
+			);
 			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 1);
 			assert.equal(fresh.truncated.length, 1);
 		} finally {
@@ -433,14 +436,17 @@ describe("chat/truncated", () => {
 			fresh.client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: "" });
 			const empty = must((await subscription.next()).value);
 			assert.equal(empty.type, "action");
-			assert.match(empty.params.rejectionReason ?? "", /non-empty/);
+			assert.equal(empty.params.rejectionReason, "A truncation turnId must be a non-empty string");
 			fresh.client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: "no-such-turn" });
 
 			// Refused before the reducer runs: accepting would truncate the
 			// client's view while pi kept everything.
 			const { value } = await subscription.next();
 			assert.equal(value?.type, "action");
-			assert.match(value.params.rejectionReason ?? "", /Cannot truncate/);
+			assert.equal(
+				value.params.rejectionReason,
+				"Cannot truncate: turn no-such-turn is not in the chat's loaded history",
+			);
 			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, before);
 			assert.deepEqual(fresh.truncated, []);
 		} finally {
