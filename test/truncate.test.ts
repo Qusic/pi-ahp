@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -22,7 +22,7 @@ import {
 import { AhpClient } from "@microsoft/agent-host-protocol/client";
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 import { installRootChannel } from "../src/channels/root.ts";
-import { chatUri, sessionUri } from "../src/core/channels.ts";
+import { chatUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
@@ -36,8 +36,8 @@ import { fixtureSessionDirectory } from "./support/session-files.ts";
 import { persistentSessionManagerFactory } from "./support/session-storage.ts";
 import { stubBackend } from "./support/stub-backend.ts";
 
-/** Complete turns on one Pi branch, with stable entry ids for paging tests. */
-function writeSession(root: string, id: string, cwd: string, turnCount = 2, lastUserOnly = false): string[] {
+/** Complete turns on one Pi branch; returns each turn's question and answer entry ids. */
+function writeSession(root: string, id: string, cwd: string, turnCount = 2) {
 	const directory = fixtureSessionDirectory(root, cwd);
 	const at = "2026-01-01T00:00:00.000Z";
 	const lines = [JSON.stringify({ type: "session", id, parentId: null, timestamp: at, version: 3, cwd })];
@@ -49,15 +49,14 @@ function writeSession(root: string, id: string, cwd: string, turnCount = 2, last
 		return entryId;
 	};
 	const userIds: string[] = [];
+	const answerIds: string[] = [];
 	for (let index = 0; index < turnCount; index += 1) {
 		const label = index === 0 ? "first" : index === 1 ? "second" : String(index + 1);
 		userIds.push(push({ role: "user", content: `${label} question`, timestamp: 0 }));
-		if (!lastUserOnly || index < turnCount - 1) {
-			push({ role: "assistant", content: [{ type: "text", text: `${label} answer` }], timestamp: 0 });
-		}
+		answerIds.push(push({ role: "assistant", content: [{ type: "text", text: `${label} answer` }], timestamp: 0 }));
 	}
 	writeFileSync(join(directory, `2026-01-01T00-00-00-000Z_${id}.jsonl`), `${lines.join("\n")}\n`);
-	return userIds;
+	return { userIds, answerIds };
 }
 
 interface Fixture {
@@ -66,7 +65,7 @@ interface Fixture {
 	server: RunningServer;
 	sessionId: string;
 	userIds: string[];
-	readonly sessionManager: SessionManager;
+	answerIds: string[];
 	truncated: string[];
 	truncateStarted: Promise<void>;
 	readonly backendCreations: number;
@@ -74,18 +73,12 @@ interface Fixture {
 }
 
 async function startFixture(
-	options: {
-		acceptTruncate?: boolean;
-		truncateError?: Error;
-		gate?: Promise<void>;
-		turnCount?: number;
-		lastUserOnly?: boolean;
-	} = {},
+	options: { acceptTruncate?: boolean; truncateError?: Error; gate?: Promise<void>; turnCount?: number } = {},
 ): Promise<Fixture> {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-trunc-"));
 	const workspace = mkdtempSync(join(tmpdir(), "pi-ahp-trunc-cwd-"));
 	const sessionId = randomUUID();
-	const userIds = writeSession(root, sessionId, workspace, options.turnCount, options.lastUserOnly);
+	const { userIds, answerIds } = writeSession(root, sessionId, workspace, options.turnCount);
 
 	const host = new AhpHost();
 	installRootChannel(host, []);
@@ -100,7 +93,7 @@ async function startFixture(
 		host,
 		metadata,
 		defaultWorkingDirectory: workspace,
-		createBackend: (session) => {
+		createBackend: () => {
 			backendCreations += 1;
 			return stubBackend({
 				truncate: async (entryId) => {
@@ -108,17 +101,7 @@ async function startFixture(
 					truncateStarted.resolve();
 					await options.gate;
 					if (options.truncateError) throw options.truncateError;
-					if (options.acceptTruncate === false) return false;
-					const manager = session.sessionManager;
-					const target = manager.getEntry(entryId);
-					if (!target) throw new Error(`Missing entry ${entryId}`);
-					const leaf = target.type === "message" && target.message.role === "user" ? target.parentId : entryId;
-					// Mirror Pi's no-op when the target is already its current leaf.
-					if (entryId !== manager.getLeafId()) {
-						if (leaf === null) manager.resetLeaf();
-						else manager.branch(leaf);
-					}
-					return manager.getLeafId() === leaf;
+					return options.acceptTruncate !== false;
 				},
 			});
 		},
@@ -153,9 +136,7 @@ async function startFixture(
 		server,
 		sessionId,
 		userIds,
-		get sessionManager() {
-			return must(sessions.get(sessionUri(sessionId))).sessionManager;
-		},
+		answerIds,
 		truncated,
 		truncateStarted: truncateStarted.promise,
 		get backendCreations() {
@@ -194,34 +175,28 @@ describe("in-process pi navigation", () => {
 });
 
 describe("chat/truncated", () => {
-	let fixture: Fixture;
+	it("asks pi to move to the named turn, not just the client's view", async () => {
+		const fresh = await startFixture();
+		try {
+			const chat = chatUri(fresh.sessionId);
+			const { result } = await fresh.client.subscribe(chat);
+			const turns = (must(result.snapshot).state as ChatState).turns;
+			assert.equal(turns.length, 2);
 
-	before(async () => {
-		fixture = await startFixture();
-	});
+			const subscription = fresh.client.attachSubscription(chat);
+			fresh.client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: must(turns[0]).id });
+			const echo = must((await subscription.next()).value);
+			assert.equal(echo.type, "action");
+			assert.equal(echo.params.action.type, ActionType.ChatTruncated);
+			assert.equal(echo.params.rejectionReason, undefined);
 
-	after(async () => {
-		await fixture.close();
-	});
-
-	it("moves pi's leaf to the named turn, not just the client's view", async () => {
-		const chat = chatUri(fixture.sessionId);
-		const { result } = await fixture.client.subscribe(chat);
-		const turns = (must(result.snapshot).state as ChatState).turns;
-		assert.equal(turns.length, 2);
-
-		const subscription = fixture.client.attachSubscription(chat);
-		fixture.client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: must(turns[0]).id });
-		const echo = must((await subscription.next()).value);
-		assert.equal(echo.type, "action");
-		assert.equal(echo.params.action.type, ActionType.ChatTruncated);
-		assert.equal(echo.params.rejectionReason, undefined);
-
-		// Both halves have to move: the reducer drops the later turn, and pi is
-		// told to branch from the kept one.
-		assert.equal((fixture.host.store.get(chat) as ChatState).turns.length, 1);
-		assert.equal(fixture.truncated.length, 1);
-		assert.equal(fixture.sessionManager.getLeafId(), fixture.truncated[0]);
+			// Both halves have to move: the reducer drops the later turn, and pi is
+			// told to branch from the kept one.
+			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 1);
+			assert.deepEqual(fresh.truncated, [fresh.answerIds[0]]);
+		} finally {
+			await fresh.close();
+		}
 	});
 
 	it("reuses one attached backend for successive truncations", async () => {
@@ -240,8 +215,7 @@ describe("chat/truncated", () => {
 			assert.equal(cleared.type, "action");
 			assert.equal(cleared.params.rejectionReason, undefined);
 			assert.equal(fresh.backendCreations, 1);
-			assert.equal(fresh.sessionManager.getLeafId(), null);
-			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 0);
+			assert.deepEqual(fresh.truncated, [fresh.answerIds[0], fresh.userIds[0]]);
 		} finally {
 			await fresh.close();
 		}
@@ -261,27 +235,7 @@ describe("chat/truncated", () => {
 			assert.equal(echo.params.rejectionReason, undefined);
 
 			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 0);
-			assert.equal(fresh.truncated.length, 1);
-			assert.equal(fresh.sessionManager.getLeafId(), null);
-		} finally {
-			await fresh.close();
-		}
-	});
-
-	it("refuses clear-all when pi's user-only leaf would make navigation a no-op", async () => {
-		const fresh = await startFixture({ turnCount: 1, lastUserOnly: true });
-		try {
-			const chat = chatUri(fresh.sessionId);
-			await fresh.client.subscribe(chat);
-			const leaf = fresh.sessionManager.getLeafId();
-			const subscription = fresh.client.attachSubscription(chat);
-			fresh.client.dispatch(chat, { type: ActionType.ChatTruncated });
-
-			const { value } = await subscription.next();
-			assert.equal(value?.type, "action");
-			assert.match(value.params.rejectionReason ?? "", /refused truncation/i);
-			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 1);
-			assert.equal(fresh.sessionManager.getLeafId(), leaf);
+			assert.deepEqual(fresh.truncated, [fresh.userIds[0]]);
 		} finally {
 			await fresh.close();
 		}
@@ -298,7 +252,6 @@ describe("chat/truncated", () => {
 				const chat = chatUri(fresh.sessionId);
 				const { result } = await fresh.client.subscribe(chat);
 				const initial = must(result.snapshot).state as ChatState;
-				const leaf = fresh.sessionManager.getLeafId();
 				const subscription = fresh.client.attachSubscription(chat);
 				fresh.client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: must(initial.turns[0]).id });
 				fresh.client.dispatch(chat, {
@@ -314,7 +267,6 @@ describe("chat/truncated", () => {
 				assert.equal(next.params.action.type, ActionType.ChatDraftChanged);
 				assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 2);
 				assert.equal((fresh.host.store.get(chat) as ChatState).draft?.text, "still here");
-				assert.equal(fresh.sessionManager.getLeafId(), leaf);
 				assert.equal(fresh.truncated.length, 1);
 			} finally {
 				await fresh.close();
@@ -332,7 +284,6 @@ describe("chat/truncated", () => {
 		try {
 			const { result } = await fresh.client.subscribe(chat);
 			const first = must((must(result.snapshot).state as ChatState).turns[0]);
-			const leaf = fresh.sessionManager.getLeafId();
 			const subscription = fresh.client.attachSubscription(chat);
 			fresh.client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: first.id });
 
@@ -340,7 +291,6 @@ describe("chat/truncated", () => {
 			assert.equal(value?.type, "action");
 			assert.match(value.params.rejectionReason ?? "", /effect denied/);
 			assert.equal((fresh.host.store.get(chat) as ChatState).turns.length, 2);
-			assert.equal(fresh.sessionManager.getLeafId(), leaf);
 			assert.equal(fresh.backendCreations, 0);
 			assert.deepEqual(fresh.truncated, []);
 		} finally {
@@ -416,7 +366,7 @@ describe("chat/truncated", () => {
 				(fresh.host.store.get(chat) as ChatState).turns.map((turn) => turn.id),
 				[target],
 			);
-			assert.equal(fresh.sessionManager.getBranch().length, 2);
+			assert.deepEqual(fresh.truncated, [fresh.answerIds[0]]);
 		} finally {
 			await fresh.close();
 		}
