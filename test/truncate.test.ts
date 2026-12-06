@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
@@ -181,19 +182,9 @@ describe("in-process pi navigation", () => {
 			assert.equal(await backend.truncate(user), false);
 			assert.equal(manager.getLeafId(), user);
 
-			const reply = manager.appendMessage({
-				role: "assistant",
-				content: [{ type: "text", text: "answered" }],
-				stopReason: "stop",
-				timestamp: 0,
-			} as never);
+			const reply = manager.appendMessage(fauxAssistantMessage("answered"));
 			manager.appendMessage({ role: "user", content: "next", timestamp: 0 });
-			manager.appendMessage({
-				role: "assistant",
-				content: [{ type: "text", text: "later" }],
-				stopReason: "stop",
-				timestamp: 0,
-			} as never);
+			manager.appendMessage(fauxAssistantMessage("later"));
 			assert.equal(await backend.truncate(reply), true);
 			assert.equal(manager.getLeafId(), reply);
 		} finally {
