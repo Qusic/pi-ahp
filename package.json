@@ -61,7 +61,7 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.9",
-		"@types/node": "^24.19.2",
+		"@types/node": "^24.19.4",
 		"@types/ws": "^8.18.2",
 		"ajv": "^8.20.0",
 		"semantic-release": "^25.0.9",
