@@ -127,7 +127,8 @@ export class InProcessPiBackend implements PiBackend {
 	}
 
 	/**
-	 * Moves the leaf back to `entryId`, dropping everything after it.
+	 * Moves the leaf back to `entryId`, dropping everything after it. A user
+	 * or custom message goes too, as when it is picked in pi's `/tree`.
 	 *
 	 * pi's sessions are append-only trees: nothing is deleted, the leaf simply
 	 * moves and later appends form a new branch. `buildSessionContext` follows
@@ -136,17 +137,8 @@ export class InProcessPiBackend implements PiBackend {
 	 * agent's in-memory messages, so no reload is needed.
 	 */
 	async truncate(entryId: string): Promise<boolean> {
-		const manager = this.#session.sessionManager;
-		const target = manager.getEntry(entryId);
-		if (!target) return false;
-		const leaf =
-			(target.type === "message" && target.message.role === "user") || target.type === "custom_message"
-				? target.parentId
-				: entryId;
 		const result = await this.#session.navigateTree(entryId);
-		// Pi treats navigation to its current leaf as a no-op, even when that leaf
-		// is a user entry whose *parent* is the desired clear-all destination.
-		return !result.cancelled && manager.getLeafId() === leaf;
+		return !result.cancelled;
 	}
 
 	/** What a new message would run on right now. */

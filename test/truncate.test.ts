@@ -152,17 +152,21 @@ async function startFixture(
 }
 
 describe("in-process pi navigation", () => {
-	it("does not report success when pi no-ops on a user leaf", async (t) => {
+	it("clears a lone pending message and truncates to an earlier reply", async (t) => {
 		const { workspace } = usePiEnvironment(t);
 		let backend: InProcessPiBackend | undefined;
 		try {
 			const manager = SessionManager.inMemory(workspace);
 			backend = await InProcessPiBackend.create({ cwd: workspace, sessionManager: manager });
+			// Clear-all names the first user message, which is still the leaf while
+			// its turn has no reply.
+			const start = manager.getLeafId();
 			const user = manager.appendMessage({ role: "user", content: "pending", timestamp: 0 });
 			assert.equal(manager.getLeafId(), user);
-			assert.equal(await backend.truncate(user), false);
-			assert.equal(manager.getLeafId(), user);
+			assert.equal(await backend.truncate(user), true);
+			assert.equal(manager.getLeafId(), start);
 
+			manager.appendMessage({ role: "user", content: "first", timestamp: 0 });
 			const reply = manager.appendMessage(fauxAssistantMessage("answered"));
 			manager.appendMessage({ role: "user", content: "next", timestamp: 0 });
 			manager.appendMessage(fauxAssistantMessage("later"));
