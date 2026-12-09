@@ -112,7 +112,7 @@ The following is a high-level mapping to the [official AHP specification](https:
 | Terminal command detection               |   🟡   | Group terminal output by command and exit status                                    |
 | Multiple chats or working directories    |   🔴   | A pi session has one active branch and cwd; branches are not simultaneous AHP chats |
 | Custom agents                            |   🔴   | pi sub-agents are extension tools rather than selectable agents                     |
-| Elicitation                              |   🔴   | pi extension dialogs are not persisted as turn input                                |
+| Elicitation                              |   🔴   | pi's extension dialogs are its own app UI, not requests within a turn               |
 | Tool input and result confirmation       |   🔴   | pi has no built-in permission policy                                                |
 | Errored-turn resume                      |   🔴   | pi cannot reopen a finalized turn                                                   |
 | MCP lifecycle and Apps                   |   🔴   | pi's MCP support does not expose enough to hosts                                    |
