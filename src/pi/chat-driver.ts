@@ -39,6 +39,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import type { AhpHost } from "../core/host.ts";
+import { parseCompact } from "./compact-command.ts";
 import { TurnMapper } from "./event-mapper.ts";
 import { messageInputForPi } from "./message-input.ts";
 import type { TurnResult } from "./pi-output.ts";
@@ -55,6 +56,7 @@ export interface PiBackend {
 	start?(): Promise<void>;
 	/** Resolves after the whole run (including retries); the signal protects preflight after cancellation. */
 	prompt(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<void>;
+	compact?(instructions: string | undefined): Promise<void>;
 	/**
 	 * Gives pi a steering message for the run in flight, failing once the signal
 	 * has ended. Resolves `"handled"` when an extension took the message instead
@@ -103,6 +105,7 @@ interface PromptResult {
 
 interface ActiveRun {
 	readonly mapper: TurnMapper;
+	readonly compact: ReturnType<typeof parseCompact>;
 	/** Ends with the run, stopping preflight and steering still on their way to pi. */
 	readonly abort: AbortController;
 	/** A prompt settled while quiescing: the turn takes it only if the abort fails. */
@@ -270,6 +273,8 @@ export class ChatDriver {
 	// ── Turn lifecycle ──────────────────────────────────────────────────────
 
 	#handOff(run: ActiveRun, id: string, message: Message): void {
+		// Manual compaction is a stand-alone operation, not input for the current model run.
+		if (run.compact || parseCompact(message.text)) return;
 		this.#handedOff.push(id);
 		const input = messageInputForPi(message);
 		const delivery = this.#backend.steer(input.text, input.images, run.abort.signal).then(
@@ -299,13 +304,14 @@ export class ChatDriver {
 		return true;
 	}
 
-	#beginRun(turnId: string): ActiveRun {
+	#beginRun(turnId: string, message: Message): ActiveRun {
 		this.#persistedInputTurns.clear();
 		const run: ActiveRun = {
 			mapper: new TurnMapper(turnId, Date.now(), {
 				...(this.#workingDirectory ? { workingDirectory: this.#workingDirectory } : {}),
 				takeSteering: () => this.#takeInjectedSteering(),
 			}),
+			compact: parseCompact(message.text),
 			abort: new AbortController(),
 		};
 		this.#run = run;
@@ -313,7 +319,7 @@ export class ChatDriver {
 	}
 
 	#startTurn(turnId: string, message: Message): void {
-		this.#runPrompt(this.#beginRun(turnId), message, "prompt");
+		this.#runPrompt(this.#beginRun(turnId, message), message, "prompt");
 	}
 
 	#runPrompt(run: ActiveRun, message: Message, label: "prompt" | "queued prompt"): void {
@@ -339,8 +345,15 @@ export class ChatDriver {
 				if (this.#quiescence) await this.#quiescence.wait;
 				if (this.#run !== run || this.#quiesced || run.abort.signal.aborted) return;
 				const input = messageInputForPi(message);
-				// Pi can emit agent_settled before prompt() rejects; the Promise decides the final action.
-				await this.#backend.prompt(input.text, input.images, run.abort.signal);
+				if (run.compact) {
+					if (!this.#backend.compact) throw new Error("This backend does not support manual compaction");
+					if (input.text !== message.text || input.images?.length)
+						throw new Error("/compact only accepts text instructions");
+					await this.#backend.compact(run.compact.instructions);
+				} else {
+					// Pi can emit agent_settled before prompt() rejects; the Promise decides the final action.
+					await this.#backend.prompt(input.text, input.images, run.abort.signal);
+				}
 			} catch (error) {
 				if (this.#run !== run) return;
 				this.#log?.(`${label} failed: ${String(error)}`);
@@ -466,7 +479,7 @@ export class ChatDriver {
 		if (!next) return;
 
 		const turnId = `turn-${next.id}`;
-		const run = this.#beginRun(turnId);
+		const run = this.#beginRun(turnId, next.message);
 		this.#host.dispatchServerAction(this.#chatChannel, {
 			type: ActionType.ChatTurnStarted,
 			turnId,
