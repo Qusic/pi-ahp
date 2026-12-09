@@ -51,6 +51,7 @@ import { stubBackend } from "./support/stub-backend.ts";
  */
 class ScriptedBackend implements PiBackend {
 	readonly prompts: string[] = [];
+	readonly compactions: Array<string | undefined> = [];
 	readonly promptImages: Array<ImageContent[] | undefined> = [];
 	readonly steers: string[] = [];
 	readonly steeringImages: Array<ImageContent[] | undefined> = [];
@@ -104,6 +105,13 @@ class ScriptedBackend implements PiBackend {
 				this.#releasePrompt = resolve;
 			});
 		}
+	}
+
+	async compact(instructions: string | undefined): Promise<void> {
+		this.compactions.push(instructions);
+		this.emit(
+			agentEvent({ type: "compaction_end", result: { summary: "compacted" }, aborted: false, willRetry: false }),
+		);
 	}
 
 	async steer(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<"queued" | "handled"> {
@@ -291,6 +299,22 @@ describe("chat driver", () => {
 		await eventually(`${turns} turns to finish`, () => !chatState().activeTurn && chatState().turns.length === turns);
 		return chatState();
 	}
+
+	it("runs a steered /compact only after the current turn, never as model input", async () => {
+		await startLongRunningTurn("first");
+		setPending(PendingMessageKind.Steering, "compact", "/compact keep the test results");
+		await eventually(
+			"the command is queued",
+			() => chatState().queuedMessages?.some(({ id }) => id === "compact") ?? false,
+		);
+		assert.deepEqual(backend.steers, []);
+		assert.deepEqual(backend.compactions, []);
+		backend.emit(agentEvent({ type: "agent_settled" }));
+		const state = await untilIdle(2);
+		assert.deepEqual(backend.prompts, ["long running"]);
+		assert.deepEqual(backend.compactions, ["keep the test results"]);
+		assert.match(JSON.stringify(state.turns[1]?.responseParts), /Conversation compacted/);
+	});
 
 	it("creates the session's default chat and points defaultChat at it", async () => {
 		const session = fixture.host.store.get(fixture.sessionChannel) as SessionState;
