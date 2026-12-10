@@ -85,6 +85,10 @@ export class InProcessPiBackend implements PiBackend {
 		await this.#session.prompt(text, prepared ? { images: prepared } : undefined);
 	}
 
+	async compact(instructions: string | undefined): Promise<void> {
+		await this.#session.compact(instructions);
+	}
+
 	async steer(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<"queued" | "handled"> {
 		signal?.throwIfAborted();
 		const prepared = await prepareImagesForPi(images, this.#session.settingsManager.getImageAutoResize());
