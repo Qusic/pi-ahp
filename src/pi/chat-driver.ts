@@ -42,6 +42,7 @@ import type { AhpHost } from "../core/host.ts";
 import { TurnMapper } from "./event-mapper.ts";
 import { messageInputForPi } from "./message-input.ts";
 import type { TurnResult } from "./pi-output.ts";
+import type { SlashCommand } from "./slash-commands.ts";
 
 /**
  * The slice of a pi agent session this host needs.
@@ -77,6 +78,7 @@ export interface PiBackend {
 	selectModel?(selection: ModelSelection): Promise<void>;
 	/** The model and reasoning effort a new message would use by default. */
 	currentSelection?(): ModelSelection | undefined;
+	slashCommands?(): readonly SlashCommand[];
 	/**
 	 * Moves the conversation back to an earlier point.
 	 *
@@ -173,6 +175,14 @@ export class ChatDriver {
 	/** Whether a turn is currently mapping agent output. */
 	get busy(): boolean {
 		return this.#run !== undefined;
+	}
+
+	slashCommands(): readonly SlashCommand[] {
+		const commands = this.#backend.slashCommands?.() ?? [];
+		// This branch can also run with a backend that supports manual compaction.
+		return "compact" in this.#backend && typeof this.#backend.compact === "function"
+			? [{ name: "compact", description: "Compact this conversation's context" }, ...commands]
+			: commands;
 	}
 
 	get #chat(): ChatState | undefined {

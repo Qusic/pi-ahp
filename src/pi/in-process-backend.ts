@@ -22,6 +22,7 @@ import type { PiBackend } from "./chat-driver.ts";
 import { prepareImagesForPi } from "./image-input.ts";
 import { findModelBySelectionId, modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { createPiServices } from "./services.ts";
+import type { SlashCommand } from "./slash-commands.ts";
 
 export interface InProcessBackendOptions {
 	readonly cwd: string;
@@ -148,6 +149,14 @@ export class InProcessPiBackend implements PiBackend {
 			return undefined;
 		}
 		return { id: modelSelectionId(model), config: { [THINKING_CONFIG_KEY]: this.#session.thinkingLevel } };
+	}
+
+	slashCommands(): readonly SlashCommand[] {
+		const { resourceLoader } = this.#session;
+		return [
+			...resourceLoader.getPrompts().prompts.map(({ name, description }) => ({ name, description })),
+			...resourceLoader.getSkills().skills.map(({ name, description }) => ({ name: `skill:${name}`, description })),
+		];
 	}
 
 	/**

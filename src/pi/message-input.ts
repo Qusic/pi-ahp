@@ -164,6 +164,14 @@ function prepareMessage(value: unknown): PreparedMessage {
 				break;
 			}
 			case MessageAttachmentKind.Simple:
+				// VS Code annotates accepted slash text with a command reference. The text is already in the prompt.
+				if (
+					attachment.modelRepresentation === undefined &&
+					attachment.displayKind === "command" &&
+					typeof attachment._meta?.command === "string" &&
+					/^\/(\S+)/u.exec(message.text)?.[1] === attachment._meta.command
+				)
+					break;
 				if (typeof attachment.modelRepresentation !== "string") {
 					return { rejectionReason: "A simple attachment requires modelRepresentation" };
 				}

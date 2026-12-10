@@ -60,7 +60,7 @@ it("wires product services through createPiHost", async (t) => {
 			protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
 			initialSubscriptions: [ROOT_CHANNEL],
 		});
-		assert.deepEqual(initialized.completionTriggerCharacters, ["@"]);
+		assert.deepEqual(initialized.completionTriggerCharacters, ["@", "/"]);
 		assert.equal(initialized._meta?.["me.qusic.ahp-webhook"], 1);
 
 		const resource = await client.resourceRead({ uri: pathToFileURL(join(workspace, "notes.md")).toString() });
