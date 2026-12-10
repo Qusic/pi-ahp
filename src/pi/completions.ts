@@ -1,17 +1,9 @@
 /**
  * Inline completions for a message being composed — the `completions` command.
  *
- * Note what the protocol's shape implies: every `CompletionItem` carries a
- * **required** `attachment`. Completions here are therefore specifically about
- * producing attachments — the `@`-mention picker — not about generic text
- * completion.
- *
- * That is why pi's slash commands are absent. An extension command, prompt
- * template or skill (`/skill:brave-search`) attaches nothing; it is text pi
- * expands server-side when the message is sent. Dressing one up as a
- * `simple` attachment would leave a meaningless chip on the message, so this
- * host advertises `@` alone as a trigger character and lets `/…` be typed
- * plainly — it still works, just without completion assistance.
+ * `@` completes file attachments. For `/`, VS Code recognizes the same
+ * command-completion metadata used by its own Agent Hosts. These entries
+ * insert Pi's normal slash syntax rather than attaching the resource body.
  *
  * @see https://microsoft.github.io/agent-host-protocol/specification/chat-channel
  */
@@ -28,6 +20,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import { toPosixPath } from "../core/paths.ts";
+import { SLASH_TRIGGER, type SlashCommand } from "./slash-commands.ts";
 
 /** The character that opens a resource mention. */
 export const MENTION_TRIGGER = "@";
@@ -56,6 +49,7 @@ function score(relativePath: string, query: string): number {
 export interface CompletionServiceOptions {
 	/** Resolves the directory a chat's mentions are relative to. */
 	readonly workingDirectoryFor: (chat: URI) => string | undefined;
+	readonly slashCommandsFor?: (chat: URI) => Promise<readonly SlashCommand[]>;
 	readonly maxItems?: number;
 }
 
@@ -113,7 +107,13 @@ export class CompletionService {
 		if (!workingDirectory) {
 			return { items: [] };
 		}
-		const mention = findMention(params.text ?? "", params.offset ?? 0);
+		const text = params.text ?? "";
+		const offset = params.offset ?? text.length;
+		const slash = /^\/[^\s]*/u.exec(text)?.[0];
+		if (slash && offset >= 1 && offset <= slash.length && this.#options.slashCommandsFor) {
+			return this.#completeSlash(params.channel, slash, offset, text.length === slash.length);
+		}
+		const mention = findMention(text, offset);
 		if (!mention) {
 			return { items: [] };
 		}
@@ -156,6 +156,36 @@ export class CompletionService {
 				uri: pathToFileURL(candidate.absolute).toString(),
 			},
 		}));
+		return { items };
+	}
+
+	async #completeSlash(chat: URI, token: string, offset: number, atEnd: boolean): Promise<CompletionsResult> {
+		let commands: readonly SlashCommand[];
+		try {
+			commands = (await this.#options.slashCommandsFor?.(chat)) ?? [];
+		} catch {
+			return { items: [] };
+		}
+		const query = token.slice(1, offset).toLowerCase();
+		const items: CompletionItem[] = [];
+		const seen = new Set<string>();
+		for (const { name, description } of commands) {
+			if (!name || /\s/u.test(name) || seen.has(name) || !name.toLowerCase().startsWith(query)) continue;
+			seen.add(name);
+			const label = `${SLASH_TRIGGER}${name}`;
+			items.push({
+				insertText: atEnd ? `${label} ` : label,
+				rangeStart: 0,
+				rangeEnd: token.length,
+				attachment: {
+					type: MessageAttachmentKind.Simple,
+					label,
+					modelRepresentation: "",
+					_meta: { command: name, ...(description ? { description } : {}) },
+				},
+			});
+			if (items.length >= (this.#options.maxItems ?? MAX_ITEMS)) break;
+		}
 		return { items };
 	}
 }

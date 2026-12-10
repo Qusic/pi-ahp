@@ -1,9 +1,8 @@
 /**
  * Inline completions for a message being composed.
  *
- * The protocol makes `CompletionItem.attachment` required, which decides what
- * this feature is: an attachment picker. `@`-mentions fit; pi's slash commands
- * do not, because they attach nothing.
+ * `@` produces file attachments. Slash entries use command presentation
+ * metadata so accepting them inserts Pi's ordinary text syntax.
  *
  * @see https://microsoft.github.io/agent-host-protocol/specification/chat-channel
  */
@@ -30,6 +29,36 @@ import { type RunningServer, serveWebSocket } from "../src/transport/websocket.t
 import { assertValid } from "./support/schema.ts";
 
 const CHAT = "ahp-chat:/completions";
+
+it("offers leading slash commands with VS Code's native presentation metadata", async () => {
+	const service = new CompletionService({
+		workingDirectoryFor: () => "/workspace",
+		slashCommandsFor: async (chat) => {
+			assert.equal(chat, CHAT);
+			return [{ name: "compact", description: "Compact context" }, { name: "skill:check" }];
+		},
+	});
+	const request = (text: string, offset = text.length) =>
+		service.complete({ channel: CHAT, kind: CompletionItemKind.UserMessage, text, offset });
+	assert.deepEqual((await request("/co")).items, [
+		{
+			insertText: "/compact ",
+			rangeStart: 0,
+			rangeEnd: 3,
+			attachment: {
+				type: MessageAttachmentKind.Simple,
+				label: "/compact",
+				modelRepresentation: "",
+				_meta: { command: "compact", description: "Compact context" },
+			},
+		},
+	]);
+	const [skill] = (await request("/skill:unknown args", 7)).items;
+	assert.equal(skill?.insertText, "/skill:check");
+	assert.equal(skill?.rangeEnd, "/skill:unknown".length);
+	assert.deepEqual((await request("/compact instructions")).items, []);
+	assert.deepEqual((await request("Look at /co")).items, []);
+});
 
 describe("mention parsing", () => {
 	it("finds a mention the cursor sits in", () => {

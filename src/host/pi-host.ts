@@ -24,6 +24,7 @@ import { SessionConfigService } from "../pi/session-config.ts";
 import { SessionHydrator } from "../pi/session-hydrator.ts";
 import { type BackendFactory, type SessionFileDeletionResult, SessionRegistry } from "../pi/session-registry.ts";
 import type { PiSessionStorage } from "../pi/session-storage.ts";
+import { SLASH_TRIGGER } from "../pi/slash-commands.ts";
 import { TerminalService } from "./terminal-service.ts";
 import { WebhookNotifications } from "./webhook-notifications.ts";
 import { WebhookRegistrationService } from "./webhook-registration.ts";
@@ -65,9 +66,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 	const workingDirectory = options.workingDirectory ?? process.cwd();
 	const host = new AhpHost({
 		...options,
-		// `@` is the only trigger this host can answer: every completion item
-		// must carry an attachment, and pi's `/` commands attach nothing.
-		completionTriggerCharacters: options.completionTriggerCharacters ?? [MENTION_TRIGGER],
+		completionTriggerCharacters: options.completionTriggerCharacters ?? [MENTION_TRIGGER, SLASH_TRIGGER],
 	});
 
 	let modelRuntime: Pick<ModelRuntime, "getAvailable" | "getProvider">;
@@ -178,6 +177,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 			// Mentions resolve against the chat's own directory, which is the
 			// session's working directory for the single chat this host serves.
 			workingDirectoryFor: (chat) => sessions.getByChat(chat)?.workingDirectory,
+			slashCommandsFor: (chat) => sessions.slashCommands(chat),
 		}),
 		turnPaging: {
 			async fetchTurns(params) {

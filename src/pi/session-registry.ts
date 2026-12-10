@@ -47,6 +47,7 @@ import { dispatchOlderTurns, loadTruncationTarget, truncationAnchor } from "./se
 import { SessionOperations } from "./session-operations.ts";
 import type { SessionManagerFactory } from "./session-storage.ts";
 import { fallbackSessionTitle, NEW_SESSION_TITLE } from "./session-title.ts";
+import type { SlashCommand } from "./slash-commands.ts";
 
 /** Everything the host tracks for a live session. */
 export interface LiveSession {
@@ -258,6 +259,14 @@ export class SessionRegistry {
 
 	getByChat(chatChannel: URI): LiveSession | undefined {
 		return this.#byChat.get(chatChannel);
+	}
+
+	async slashCommands(chatChannel: URI): Promise<readonly SlashCommand[]> {
+		const session = this.getByChat(chatChannel);
+		if (!session || this.isDisposing(chatChannel)) return [];
+		if (!session.driver) await this.#attachBackend(session);
+		if (!this.#isTracked(session) || this.isDisposing(chatChannel)) return [];
+		return session.driver?.slashCommands() ?? [];
 	}
 
 	has(uri: URI): boolean {
