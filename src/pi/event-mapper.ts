@@ -36,7 +36,13 @@ import {
 	type StateAction,
 	ToolCallConfirmationReason,
 } from "@microsoft/agent-host-protocol";
-import { describeToolCall, RESPONDING_ACTIVITY, THINKING_ACTIVITY, toolCallDescription } from "./activity.ts";
+import {
+	describeToolCall,
+	RESPONDING_ACTIVITY,
+	THINKING_ACTIVITY,
+	terminalToolMetadata,
+	toolCallDescription,
+} from "./activity.ts";
 import {
 	agentRunFailure,
 	compactionNotification,
@@ -469,6 +475,7 @@ export class TurnMapper {
 				toolCallId,
 				toolName,
 				displayName: toolName,
+				...terminalToolMetadata(toolName),
 			},
 		];
 	}

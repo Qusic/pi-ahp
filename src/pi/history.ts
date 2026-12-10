@@ -31,7 +31,7 @@ import {
 	TurnState,
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
-import { toolCallDescription } from "./activity.ts";
+import { terminalToolMetadata, toolCallDescription } from "./activity.ts";
 import {
 	agentRunFailure,
 	COMPACTION_NOTICE,
@@ -92,6 +92,7 @@ function settleToolCalls(parts: readonly ResponsePart[]): ResponsePart[] {
 				toolCallId: call.toolCallId,
 				toolName: call.toolName,
 				displayName: call.displayName,
+				...terminalToolMetadata(call.toolName),
 				invocationMessage: call.invocationMessage,
 				...(call.toolInput !== undefined ? { toolInput: call.toolInput } : {}),
 				reason: ToolCallCancellationReason.Skipped,
@@ -296,6 +297,7 @@ function rebuildHistory(entries: readonly SessionEntry[], options: RebuildOption
 								toolCallId: block.id,
 								toolName,
 								displayName: toolName,
+								...terminalToolMetadata(toolName),
 								invocationMessage,
 								...(toolInput !== undefined ? { toolInput } : {}),
 								confirmed: ToolCallConfirmationReason.Setting,

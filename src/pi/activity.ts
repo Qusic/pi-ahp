@@ -104,6 +104,11 @@ function toolInputFor(toolName: string, args: unknown): string | undefined {
 	}
 }
 
+/** Optional rendering hint so clients know if a tool call is a terminal command. */
+export function terminalToolMetadata(toolName: string): { _meta?: { toolKind: "terminal" } } {
+	return toolName === "bash" || toolName === "powershell" ? { _meta: { toolKind: "terminal" } } : {};
+}
+
 function stringArg(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
