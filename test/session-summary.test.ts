@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
 	type ActionEnvelope,
 	ActionType,
@@ -210,6 +211,54 @@ async function fixture(t: TestContext, createBackend?: BackendFactory) {
 }
 
 describe("session summary over the wire", () => {
+	it("publishes a Pi session name set outside a turn without persisting it again", async (t) => {
+		let emit: ((event: AgentSessionEvent) => void) | undefined;
+		const f = await fixture(t, ({ sessionManager }) =>
+			stubBackend({
+				subscribe(listener) {
+					emit = listener;
+					return () => {
+						emit = undefined;
+					};
+				},
+				async prompt(text) {
+					sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+				},
+			}),
+		);
+		await f.start();
+		const live = must(f.harness.sessions?.get(f.session));
+		assert.equal(live.driver?.busy, false);
+		assert.equal((await f.list()).title, "go");
+
+		const setPiName = async (name: string, title: string) => {
+			f.notifications.length = 0;
+			live.sessionManager.appendSessionInfo(name);
+			must(emit)({ type: "session_info_changed", name: live.sessionManager.getSessionName() });
+			await f.client.ping();
+
+			assert.deepEqual(f.envelopes().find(({ action }) => action.type === ActionType.SessionTitleChanged)?.action, {
+				type: ActionType.SessionTitleChanged,
+				title,
+			});
+			assert.ok(f.changes().some(({ session, changes }) => session === f.session && changes.title === title));
+			assert.equal((f.harness.host.store.get(f.chat) as ChatState).title, title);
+			const listed = await f.list();
+			assert.equal(listed.title, title);
+			assert.deepEqual(listed.chats, [{ resource: f.chat, title }]);
+		};
+
+		await setPiName("Named by Pi", "Named by Pi");
+		await setPiName("", "go");
+		assert.deepEqual(
+			live.sessionManager
+				.getEntries()
+				.filter((entry) => entry.type === "session_info")
+				.map((entry) => entry.name),
+			["Named by Pi", ""],
+		);
+	});
+
 	it("projects an active turn closed by backend startup failure", async (t) => {
 		const startup = Promise.withResolvers<PiBackend>();
 		const f = await fixture(t, () => startup.promise);

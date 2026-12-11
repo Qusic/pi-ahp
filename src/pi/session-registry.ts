@@ -47,6 +47,7 @@ import { dispatchOlderTurns, loadTruncationTarget, truncationAnchor } from "./se
 import { SessionOperations } from "./session-operations.ts";
 import type { SessionManagerFactory } from "./session-storage.ts";
 import { fallbackSessionTitle, NEW_SESSION_TITLE } from "./session-title.ts";
+import { textFromPiUserContent } from "./user-message.ts";
 
 /** Everything the host tracks for a live session. */
 export interface LiveSession {
@@ -621,6 +622,9 @@ export class SessionRegistry {
 				chatChannel: session.chatChannel,
 				backend,
 				workingDirectory: session.workingDirectory,
+				onSessionNameChanged: (name) => {
+					if (this.#isTracked(session)) this.#publishTitle(session, name ?? this.#unnamedTitle(session));
+				},
 				// A completed turn's last entry is wherever the leaf now points.
 				recordTurnAnchor: (turnId) => {
 					const leaf = session.sessionManager.getLeafEntry();
@@ -848,9 +852,28 @@ export class SessionRegistry {
 			return;
 		}
 
-		// This is pi's unnamed-session fallback, not an explicit session name:
-		// publish it to AHP without adding a `session_info` entry.
-		this.#host.dispatchServerAction(session.uri, { type: ActionType.SessionTitleChanged, title });
+		this.#publishTitle(session, title);
+	}
+
+	#unnamedTitle(session: LiveSession): string {
+		for (const entry of session.sessionManager.getBranch()) {
+			if (entry.type !== "message" || entry.message.role !== "user") continue;
+			const title = fallbackSessionTitle(textFromPiUserContent(entry.message.content));
+			if (title) return title;
+		}
+		// The first prompt may have reached AHP but not yet been recorded by pi.
+		const chat = this.#host.store.get(session.chatChannel) as ChatState | undefined;
+		return fallbackSessionTitle(chat?.activeTurn?.message.text) ?? NEW_SESSION_TITLE;
+	}
+
+	#publishTitle(session: LiveSession, title: string): void {
+		// Neither an unnamed-session fallback nor a name already recorded by pi
+		// needs another session_info entry.
+		const state = this.#host.store.get(session.uri) as SessionState | undefined;
+		if (!state) return;
+		if (state.title !== title) {
+			this.#host.dispatchServerAction(session.uri, { type: ActionType.SessionTitleChanged, title });
+		}
 		this.#renameChat(session, title, false);
 	}
 

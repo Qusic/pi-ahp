@@ -92,6 +92,8 @@ export interface ChatDriverOptions {
 	readonly chatChannel: URI;
 	readonly backend: PiBackend;
 	readonly workingDirectory?: string;
+	/** Reports a name already recorded by pi, even when no turn is active. */
+	readonly onSessionNameChanged?: (name: string | undefined) => void;
 	/** Called with a turn id once that turn has finished, to anchor truncation. */
 	readonly recordTurnAnchor?: (turnId: string) => void;
 	readonly log?: (message: string) => void;
@@ -149,6 +151,10 @@ export class ChatDriver {
 		this.#recordTurnAnchor = options.recordTurnAnchor;
 		this.#log = options.log;
 		this.#unsubscribe = options.backend.subscribe((event) => {
+			if (event.type === "session_info_changed") {
+				options.onSessionNameChanged?.(event.name);
+				return;
+			}
 			this.#onAgentEvent(event);
 		});
 	}
