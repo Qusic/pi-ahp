@@ -108,7 +108,7 @@ The following is a high-level mapping to the [official AHP specification](https:
 | Changeset views                          |   🟢   | Latest commit and uncommitted changes in Git workspaces                             |
 | Persistent session read/archive controls |   🟢   | Host-owned metadata outside pi session files                                        |
 | Tool catalogue and client tools          |   🟡   | Show available pi tools and let connected clients contribute tools                  |
-| pi customizations                        |   🟡   | Show and configure loaded extensions, skills, and prompt templates                  |
+| pi customizations                        |   🟡   | Lists loaded skills and prompt templates; extensions and toggling are not covered   |
 | Terminal command detection               |   🟡   | Group terminal output by command and exit status                                    |
 | Multiple chats or working directories    |   🔴   | A pi session has one active branch and cwd; branches are not simultaneous AHP chats |
 | Custom agents                            |   🔴   | pi sub-agents are extension tools rather than selectable agents                     |

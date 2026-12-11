@@ -30,6 +30,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
 	type ChatState,
+	type Customization,
 	type Message,
 	MessageKind,
 	type ModelSelection,
@@ -77,6 +78,8 @@ export interface PiBackend {
 	selectModel?(selection: ModelSelection): Promise<void>;
 	/** The model and reasoning effort a new message would use by default. */
 	currentSelection?(): ModelSelection | undefined;
+	/** The skills and prompt templates the agent loaded for this session. */
+	customizations?(): Customization[];
 	/**
 	 * Moves the conversation back to an earlier point.
 	 *

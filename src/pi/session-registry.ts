@@ -87,7 +87,7 @@ function unsupportedClientActionReason(action: StateAction): string | undefined 
 		case ActionType.ChatWorkingDirectoryRemoved:
 			return "This agent does not support changing working directories";
 		case ActionType.SessionCustomizationToggled:
-			return "This host does not support customizations";
+			return "This host does not support toggling customizations";
 		case ActionType.SessionMcpServerStartRequested:
 		case ActionType.SessionMcpServerStopRequested:
 		case ActionType.SessionMcpServerBackgroundRequested:
@@ -642,6 +642,14 @@ export class SessionRegistry {
 			this.#host.dispatchServerAction(session.uri, { type: ActionType.SessionReady });
 			// What pi runs on can differ from the selection seeded before it started.
 			driver.publishSelection();
+			// pi loads its resources with the session, so they are known only now.
+			const customizations = backend.customizations?.();
+			if (customizations) {
+				this.#host.dispatchServerAction(session.uri, {
+					type: ActionType.SessionCustomizationsChanged,
+					customizations,
+				});
+			}
 		} catch (error) {
 			if (!this.#isTracked(session)) return;
 			const message = error instanceof Error ? error.message : String(error);

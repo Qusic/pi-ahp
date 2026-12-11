@@ -17,8 +17,9 @@ import {
 	createAgentSessionFromServices,
 	type SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import type { ModelSelection } from "@microsoft/agent-host-protocol";
+import type { Customization, ModelSelection } from "@microsoft/agent-host-protocol";
 import type { PiBackend } from "./chat-driver.ts";
+import { piCustomizations } from "./customizations.ts";
 import { prepareImagesForPi } from "./image-input.ts";
 import { findModelBySelectionId, modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { createPiServices } from "./services.ts";
@@ -148,6 +149,11 @@ export class InProcessPiBackend implements PiBackend {
 			return undefined;
 		}
 		return { id: modelSelectionId(model), config: { [THINKING_CONFIG_KEY]: this.#session.thinkingLevel } };
+	}
+
+	/** The skills and prompt templates pi expands when a message starts with `/`. */
+	customizations(): Customization[] {
+		return piCustomizations(this.#session.resourceLoader.getSkills().skills, this.#session.promptTemplates);
 	}
 
 	/**
