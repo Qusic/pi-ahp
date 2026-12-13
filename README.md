@@ -78,6 +78,8 @@ The signed-out option is currently experimental and desktop-only. When prompted,
 - **Direct WebSocket:** run **Agents: Add Remote Agent Host...** and paste the URL printed by `pi-ahp`.
 - **Dev Tunnel:** sign in to the same account in VS Code, then run **Agents: Connect to Remote Agent Host via Dev Tunnel**. Tunnel discovery requires sign-in.
 
+If VS Code on one computer is your only client, the third-party [Pi VS Code Agent](https://marketplace.visualstudio.com/items?itemName=eliasbenb.pi-vscode-agent) extension can set up and manage `pi-ahp` for you and connect it to VS Code's Chat. To share one host with other clients, set it up by hand as above, so you control where and how it runs.
+
 ### iPhone and iPad
 
 I also make [Agent Console](https://qusic.github.io/agent-console/), a paid native AHP client for iPhone and iPad. Purchasing it helps support continued work on both Agent Console and `pi-ahp`.
