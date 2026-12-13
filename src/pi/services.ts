@@ -25,12 +25,9 @@ const BUILT_IN_EXTENSIONS: InlineExtension[] = [
 
 /** Builds pi's services for `cwd`, logging its diagnostics and, as its CLI does, extensions that failed to load. */
 export async function createPiServices(cwd: string, log?: (message: string) => void): Promise<AgentSessionServices> {
-	// SDK construction defaults projectTrusted to true and does not run the
-	// CLI's trust prompt, so pass the folder's decision explicitly.
-	const { trusted } = readProjectTrust(cwd);
 	const services = await createAgentSessionServices({
 		cwd,
-		settingsManager: SettingsManager.create(cwd, undefined, { projectTrusted: trusted }),
+		settingsManager: settingsFor(cwd),
 		resourceLoaderOptions: { extensionFactories: BUILT_IN_EXTENSIONS },
 	});
 	for (const { type, message } of services.diagnostics) log?.(`${type}: ${message}`);
@@ -38,4 +35,11 @@ export async function createPiServices(cwd: string, log?: (message: string) => v
 	for (const { path, error } of extensions.errors) log?.(`error: ${path}: ${error}`);
 	for (const { path, warning } of extensions.warnings ?? []) log?.(`warning: ${path}: ${warning}`);
 	return services;
+}
+
+function settingsFor(cwd: string): SettingsManager {
+	// SDK construction defaults projectTrusted to true and does not run the
+	// CLI's trust prompt, so pass the folder's decision explicitly.
+	const { trusted } = readProjectTrust(cwd);
+	return SettingsManager.create(cwd, undefined, { projectTrusted: trusted });
 }
