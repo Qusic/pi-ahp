@@ -98,7 +98,7 @@ The following is a high-level mapping to the [official AHP specification](https:
 | ---------------------------------------- | :----: | ----------------------------------------------------------------------------------- |
 | Connection lifecycle and reconnect       |   🟢   | Active work survives a temporary connection loss, but not a host restart            |
 | Durable sessions and history             |   🟢   | Completed history for the active conversation branch recovers after restart         |
-| Streaming chat and pi tool calls         |   🟢   | One chat per session                                                                |
+| Streaming chat and tool calls            |   🟢   | One chat per session                                                                |
 | Steering, queues, drafts, and truncation |   🟢   | Drafts and unconsumed queues do not survive a host restart                          |
 | Models, session setup, and completions   |   🟢   | Model and thinking-level selection, working directory, and `@` file completions     |
 | Text attachments                         |   🟢   | Client-provided text, local file references, and embedded UTF-8 text                |
@@ -108,7 +108,7 @@ The following is a high-level mapping to the [official AHP specification](https:
 | Changeset views                          |   🟢   | Latest commit and uncommitted changes in Git workspaces                             |
 | Persistent session read/archive controls |   🟢   | Host-owned metadata outside pi session files                                        |
 | Tool catalogue and client tools          |   🟡   | Show available pi tools and let connected clients contribute tools                  |
-| pi customizations                        |   🟡   | Show and configure loaded extensions, skills, and prompt templates                  |
+| Customizations                           |   🟡   | Show and configure loaded extensions, skills, and prompt templates                  |
 | Terminal command detection               |   🟡   | Group terminal output by command and exit status                                    |
 | Multiple chats or working directories    |   🔴   | A pi session has one active branch and cwd; branches are not simultaneous AHP chats |
 | Custom agents                            |   🔴   | pi sub-agents are extension tools rather than selectable agents                     |
