@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	ResponsePartKind,
@@ -11,9 +12,11 @@ import {
 	TurnState,
 } from "@microsoft/agent-host-protocol";
 import { CLEAR_ALL_ANCHOR, rebuildHistoryFromSession } from "../src/pi/history.ts";
+import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { COMPACTION_NOTICE } from "../src/pi/pi-output.ts";
 import { initialTurnsWindow, loadOlderTurns } from "../src/pi/turn-paging.ts";
 import { must } from "./support/assertions.ts";
+import { usePiEnvironment } from "./support/replay.ts";
 
 function session(): SessionManager {
 	return SessionManager.inMemory(join(tmpdir(), "pi-ahp-history-test"));
@@ -319,4 +322,31 @@ describe("rebuilding a user-visible branch", () => {
 			],
 		);
 	});
+});
+
+it("reads a skill pi expanded back as the command that ran it", async (t) => {
+	const { agentDir, workspace } = usePiEnvironment(t);
+	mkdirSync(join(agentDir, "skills", "review"), { recursive: true });
+	writeFileSync(
+		join(agentDir, "skills", "review", "SKILL.md"),
+		"---\nname: review\ndescription: Review code\n---\nBe thorough.\n",
+	);
+	const manager = SessionManager.inMemory(workspace);
+	let backend: InProcessPiBackend | undefined;
+	try {
+		backend = await InProcessPiBackend.create({ cwd: workspace, sessionManager: manager });
+		const faux = createFauxCore({});
+		faux.setResponses([fauxAssistantMessage("Reviewed."), fauxAssistantMessage("Reviewed again.")]);
+		backend.session.agent.streamFunction = faux.stream as never;
+
+		await backend.prompt("/skill:review src/index.ts");
+		await backend.prompt("/skill:review");
+
+		assert.deepEqual(
+			rebuildHistoryFromSession(manager, { turnIdPrefix: "skill" }).turns.map((turn) => turn.message.text),
+			["/skill:review src/index.ts", "/skill:review"],
+		);
+	} finally {
+		await backend?.dispose();
+	}
 });

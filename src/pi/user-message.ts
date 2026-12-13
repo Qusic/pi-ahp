@@ -1,5 +1,6 @@
 /** Reconstructs the protocol-visible part of a user message stored by pi. */
 
+import { parseSkillBlock } from "@earendil-works/pi-coding-agent";
 import {
 	type Message,
 	type MessageAttachment,
@@ -21,7 +22,17 @@ function blocksOf(content: unknown): PiContentBlock[] {
 		: [];
 }
 
+/**
+ * The text a user sent, as pi's own views show it: a skill pi expanded into
+ * the message reads as the command that ran it.
+ */
 export function textFromPiUserContent(content: unknown): string {
+	const text = storedText(content);
+	const skill = parseSkillBlock(text);
+	return skill ? `/skill:${skill.name}${skill.userMessage ? ` ${skill.userMessage}` : ""}` : text;
+}
+
+function storedText(content: unknown): string {
 	if (typeof content === "string") {
 		return content;
 	}
