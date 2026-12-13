@@ -14,6 +14,12 @@ export function useEnvironmentVariable(t: TestContext, name: string, value: stri
 	process.env[name] = value;
 }
 
+/** Puts back a variable's earlier value, unsetting it if it had none. */
+export function restoreEnvironmentVariable(name: string, value: string | undefined): void {
+	if (value === undefined) delete process.env[name];
+	else process.env[name] = value;
+}
+
 /**
  * The originals of `t`, all put back by one hook once it is over: `t.after`
  * hooks run in the order they were added, so with a hook per call, a variable
@@ -25,10 +31,7 @@ function originalsOf(t: TestContext): Originals {
 	const originals: Originals = new Map();
 	originalsByTest.set(t, originals);
 	t.after(() => {
-		for (const [name, original] of originals) {
-			if (original === undefined) delete process.env[name];
-			else process.env[name] = original;
-		}
+		for (const [name, original] of originals) restoreEnvironmentVariable(name, original);
 	});
 	return originals;
 }

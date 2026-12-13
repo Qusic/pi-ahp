@@ -14,6 +14,7 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { type AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
 import { InProcessPiBackend } from "../../src/pi/in-process-backend.ts";
 import { must } from "./assertions.ts";
+import { restoreEnvironmentVariable } from "./environment.ts";
 import type { RecordedFixture } from "./recorded-fixtures.ts";
 import type { RecordedInteraction, RecordedScenario } from "./recorded-scenarios.ts";
 
@@ -23,16 +24,22 @@ export interface ReplayEnvironment {
 }
 
 /**
- * Gives a replay suite an isolated pi agent directory for its whole lifetime.
+ * Gives a replay suite an isolated pi agent directory and home for its whole
+ * lifetime.
  *
  * Always overriding and later restoring the environment is intentional: using
- * a caller's existing directory would load their extensions into the corpus.
+ * a caller's own directories would load their extensions and skills into the
+ * corpus.
  */
 export function createReplayEnvironment(): ReplayEnvironment {
-	const previous = process.env.PI_CODING_AGENT_DIR;
-	const agentDir = mkdtempSync(join(tmpdir(), "pi-ahp-replay-agent-"));
+	const previous = { agentDir: process.env.PI_CODING_AGENT_DIR, home: process.env.HOME };
+	const root = mkdtempSync(join(tmpdir(), "pi-ahp-replay-"));
+	const agentDir = join(root, "agent");
+	const home = join(root, "home");
 	let closed = false;
 	try {
+		mkdirSync(agentDir);
+		mkdirSync(home);
 		writeFileSync(
 			join(agentDir, "auth.json"),
 			JSON.stringify({
@@ -43,8 +50,10 @@ export function createReplayEnvironment(): ReplayEnvironment {
 		// budget; otherwise pi correctly refuses to compact this fixture.
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 200 } }));
 		process.env.PI_CODING_AGENT_DIR = agentDir;
+		// pi also reads skills from ~/.agents/skills.
+		process.env.HOME = home;
 	} catch (error) {
-		rmSync(agentDir, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
 		throw error;
 	}
 
@@ -53,9 +62,9 @@ export function createReplayEnvironment(): ReplayEnvironment {
 		close() {
 			if (closed) return;
 			closed = true;
-			if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-			else process.env.PI_CODING_AGENT_DIR = previous;
-			rmSync(agentDir, { recursive: true, force: true });
+			restoreEnvironmentVariable("PI_CODING_AGENT_DIR", previous.agentDir);
+			restoreEnvironmentVariable("HOME", previous.home);
+			rmSync(root, { recursive: true, force: true });
 		},
 	};
 }
