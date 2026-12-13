@@ -72,6 +72,16 @@ describe("pi message input", () => {
 		}
 	});
 
+	it("drops a slash command's chip, which the command in the text runs", () => {
+		const chip: MessageAttachment = {
+			type: MessageAttachmentKind.Resource,
+			label: "/skill:review",
+			displayKind: "skill",
+			uri: "file:///skills/review/SKILL.md",
+		};
+		assert.equal(messageTextForPi(message([chip], "/skill:review src")), "/skill:review src");
+	});
+
 	it("preserves a VS Code-wrapped resource without guessing which host owns it", () => {
 		const wrapped = "vscode-agent-host://another-host/Users/user/project/some%20file.ts?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0";
 		assert.equal(

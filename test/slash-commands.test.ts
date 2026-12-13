@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { type Customization, CustomizationType, MessageAttachmentKind } from "@microsoft/agent-host-protocol";
+import { findSlashCommand, slashCommandItems } from "../src/pi/slash-commands.ts";
+import { assertValid } from "./support/schema.ts";
+
+/** A package with a skill and two prompt templates, one named so pi cannot run it. */
+const CUSTOMIZATIONS: Customization[] = [
+	{
+		type: CustomizationType.Plugin,
+		id: "file:///demo",
+		uri: "file:///demo",
+		name: "demo",
+		children: [
+			{
+				type: CustomizationType.Skill,
+				id: "file:///demo/skills/review/SKILL.md",
+				uri: "file:///demo/skills/review/SKILL.md",
+				name: "review",
+				description: "Review code",
+			},
+			{
+				type: CustomizationType.Prompt,
+				id: "file:///demo/prompts/fix.md",
+				uri: "file:///demo/prompts/fix.md",
+				name: "fix",
+				description: "Fix an issue",
+				_meta: { argumentHint: "<issue>" },
+			},
+			{
+				type: CustomizationType.Prompt,
+				id: "file:///demo/prompts/my%20notes.md",
+				uri: "file:///demo/prompts/my%20notes.md",
+				name: "my notes",
+			},
+		],
+	},
+];
+
+describe("slash commands", () => {
+	it("finds a command only while the cursor is in the word that opens the message", () => {
+		assert.deepEqual(findSlashCommand("/rev", 4), { end: 4, query: "rev" });
+		assert.deepEqual(findSlashCommand("/", 1), { end: 1, query: "" });
+		assert.equal(findSlashCommand("/fix now", 8), undefined);
+		assert.equal(findSlashCommand("then /fix", 9), undefined);
+		assert.equal(findSlashCommand("/fix", 0), undefined);
+	});
+
+	it("offers each skill and prompt template pi can run, as the command that runs it", () => {
+		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" });
+
+		assert.deepEqual(items, [
+			{
+				insertText: "/fix ",
+				rangeStart: 0,
+				rangeEnd: 1,
+				attachment: {
+					type: MessageAttachmentKind.Resource,
+					label: "/fix",
+					displayKind: "skill",
+					uri: "file:///demo/prompts/fix.md",
+					_meta: { description: "Fix an issue", argumentHint: "<issue>" },
+				},
+			},
+			{
+				insertText: "/skill:review ",
+				rangeStart: 0,
+				rangeEnd: 1,
+				attachment: {
+					type: MessageAttachmentKind.Resource,
+					label: "/skill:review",
+					displayKind: "skill",
+					uri: "file:///demo/skills/review/SKILL.md",
+					_meta: { description: "Review code" },
+				},
+			},
+		]);
+		for (const item of items) assertValid("commands", "CompletionItem", item);
+	});
+
+	it("matches what was typed against the command or the bare name", () => {
+		const inserted = (query: string) =>
+			slashCommandItems(CUSTOMIZATIONS, { end: query.length + 1, query }).map((item) => item.insertText);
+
+		assert.deepEqual(inserted("re"), ["/skill:review "]);
+		assert.deepEqual(inserted("skill:"), ["/skill:review "]);
+		assert.deepEqual(inserted("F"), ["/fix "]);
+	});
+});

@@ -60,7 +60,7 @@ it("wires product services through createPiHost", async (t) => {
 			protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
 			initialSubscriptions: [ROOT_CHANNEL],
 		});
-		assert.deepEqual(initialized.completionTriggerCharacters, ["@"]);
+		assert.deepEqual(initialized.completionTriggerCharacters, ["@", "/"]);
 		assert.equal(initialized._meta?.["me.qusic.ahp-webhook"], 1);
 
 		const resource = await client.resourceRead({ uri: pathToFileURL(join(workspace, "notes.md")).toString() });
@@ -114,6 +114,23 @@ it("wires product services through createPiHost", async (t) => {
 		assert.deepEqual(
 			completions.items.map((item) => item.insertText),
 			["@notes.md"],
+		);
+
+		// A session read back from disk offers what pi finds before an agent starts.
+		mkdirSync(join(agentDir, "prompts"));
+		writeFileSync(join(agentDir, "prompts", "fix.md"), "---\ndescription: Fix an issue\n---\n");
+		const cold = randomUUID();
+		writeSessionFixture(sessionRoot, cold, workspace);
+		await client.subscribe(chatUri(cold));
+		const commands = await client.completions({
+			kind: CompletionItemKind.UserMessage,
+			channel: chatUri(cold),
+			text: "/fi",
+			offset: 3,
+		});
+		assert.deepEqual(
+			commands.items.map((item) => item.insertText),
+			["/fix "],
 		);
 
 		const webhook = {

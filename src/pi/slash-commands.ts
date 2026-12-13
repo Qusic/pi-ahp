@@ -1,0 +1,71 @@
+/**
+ * pi's slash commands as AHP completions.
+ *
+ * AHP leaves the text that runs a customization to the host: a client asks
+ * for completions after `/` and inserts what comes back. pi runs a skill as
+ * `/skill:<name>` and a prompt template as `/<name>`, and only when the command
+ * opens the message.
+ */
+
+import {
+	type CompletionItem,
+	type Customization,
+	CustomizationType,
+	MessageAttachmentKind,
+} from "@microsoft/agent-host-protocol";
+
+/** The character that opens a slash command. */
+export const SLASH_TRIGGER = "/";
+
+/**
+ * The attachment kind of a command's chip, which VS Code shows as a skill and
+ * sends back with the message. AHP does not define it. Prompt templates use it
+ * too: VS Code would send any other kind back as a plain file reference.
+ */
+export const SLASH_COMMAND_DISPLAY_KIND = "skill";
+
+export interface SlashToken {
+	/** Offset just past the token. */
+	readonly end: number;
+	/** Everything after the `/`. */
+	readonly query: string;
+}
+
+/** Finds the command the cursor sits in, which pi runs only when it opens the message. */
+export function findSlashCommand(text: string, offset: number): SlashToken | undefined {
+	const end = Math.max(0, Math.min(offset, text.length));
+	if (end === 0 || !text.startsWith(SLASH_TRIGGER)) {
+		return undefined;
+	}
+	const query = text.slice(SLASH_TRIGGER.length, end);
+	return /\s/u.test(query) ? undefined : { end, query };
+}
+
+/**
+ * The skills and prompt templates pi can run whose command or name starts with
+ * what was typed, each inserted as its command and attached as its chip.
+ */
+export function slashCommandItems(customizations: readonly Customization[], token: SlashToken): CompletionItem[] {
+	const query = token.query.toLowerCase();
+	const items: CompletionItem[] = [];
+	for (const child of customizations.flatMap((container) => container.children ?? [])) {
+		if (child.type !== CustomizationType.Skill && child.type !== CustomizationType.Prompt) continue;
+		const command = child.type === CustomizationType.Skill ? `skill:${child.name}` : child.name;
+		// pi reads a command up to its first space, so a name with one cannot run.
+		if (/\s/u.test(child.name)) continue;
+		if (!command.toLowerCase().startsWith(query) && !child.name.toLowerCase().startsWith(query)) continue;
+		items.push({
+			insertText: `${SLASH_TRIGGER}${command} `,
+			rangeStart: 0,
+			rangeEnd: token.end,
+			attachment: {
+				type: MessageAttachmentKind.Resource,
+				label: `${SLASH_TRIGGER}${command}`,
+				displayKind: SLASH_COMMAND_DISPLAY_KIND,
+				uri: child.uri,
+				_meta: { ...(child.description ? { description: child.description } : {}), ...child._meta },
+			},
+		});
+	}
+	return items.sort((a, b) => a.insertText.localeCompare(b.insertText));
+}

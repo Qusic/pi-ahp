@@ -1,17 +1,12 @@
 /**
  * Inline completions for a message being composed — the `completions` command.
  *
- * Note what the protocol's shape implies: every `CompletionItem` carries a
- * **required** `attachment`. Completions here are therefore specifically about
- * producing attachments — the `@`-mention picker — not about generic text
- * completion.
+ * Every `CompletionItem` carries a **required** `attachment`, so each item
+ * here is something a message can attach:
  *
- * That is why pi's slash commands are absent. An extension command, prompt
- * template or skill (`/skill:brave-search`) attaches nothing; it is text pi
- * expands server-side when the message is sent. Dressing one up as a
- * `simple` attachment would leave a meaningless chip on the message, so this
- * host advertises `@` alone as a trigger character and lets `/…` be typed
- * plainly — it still works, just without completion assistance.
+ * - `@` mentions a workspace file, attached as a resource.
+ * - `/` opening a message runs a skill or prompt template the session lists
+ *   as a customization: see ./slash-commands.ts.
  *
  * @see https://microsoft.github.io/agent-host-protocol/specification/chat-channel
  */
@@ -24,10 +19,12 @@ import {
 	CompletionItemKind,
 	type CompletionsParams,
 	type CompletionsResult,
+	type Customization,
 	MessageAttachmentKind,
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import { toPosixPath } from "../core/paths.ts";
+import { findSlashCommand, slashCommandItems } from "./slash-commands.ts";
 
 /** The character that opens a resource mention. */
 export const MENTION_TRIGGER = "@";
@@ -56,6 +53,8 @@ function score(relativePath: string, query: string): number {
 export interface CompletionServiceOptions {
 	/** Resolves the directory a chat's mentions are relative to. */
 	readonly workingDirectoryFor: (chat: URI) => string | undefined;
+	/** What the chat's session lists; slash commands come from it. */
+	readonly customizationsFor?: (chat: URI) => readonly Customization[] | undefined;
 	readonly maxItems?: number;
 }
 
@@ -109,11 +108,17 @@ export class CompletionService {
 	 */
 	async complete(params: CompletionsParams): Promise<CompletionsResult> {
 		if (params.kind !== CompletionItemKind.UserMessage) return { items: [] };
+		const text = params.text ?? "";
+		const offset = params.offset ?? 0;
+		const command = findSlashCommand(text, offset);
+		if (command) {
+			return { items: slashCommandItems(this.#options.customizationsFor?.(params.channel) ?? [], command) };
+		}
 		const workingDirectory = this.#options.workingDirectoryFor(params.channel);
 		if (!workingDirectory) {
 			return { items: [] };
 		}
-		const mention = findMention(params.text ?? "", params.offset ?? 0);
+		const mention = findMention(text, offset);
 		if (!mention) {
 			return { items: [] };
 		}

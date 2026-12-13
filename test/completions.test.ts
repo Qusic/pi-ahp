@@ -1,9 +1,6 @@
 /**
- * Inline completions for a message being composed.
- *
- * The protocol makes `CompletionItem.attachment` required, which decides what
- * this feature is: an attachment picker. `@`-mentions fit; pi's slash commands
- * do not, because they attach nothing.
+ * Inline completions for a message being composed: `@` mentions, and how the
+ * service hands `/` to the slash commands (see slash-commands.test.ts).
  *
  * @see https://microsoft.github.io/agent-host-protocol/specification/chat-channel
  */
@@ -16,7 +13,8 @@ import { after, before, describe, it } from "node:test";
 import {
 	CompletionItemKind,
 	type CompletionsResult,
-	type InitializeResult,
+	type Customization,
+	CustomizationType,
 	JsonRpcErrorCodes,
 	MessageAttachmentKind,
 	SUPPORTED_PROTOCOL_VERSIONS,
@@ -25,11 +23,29 @@ import { AhpClient, RpcError } from "@microsoft/agent-host-protocol/client";
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 import { installRootChannel } from "../src/channels/root.ts";
 import { AhpHost } from "../src/core/host.ts";
-import { CompletionService, findMention, MENTION_TRIGGER } from "../src/pi/completions.ts";
+import { CompletionService, findMention } from "../src/pi/completions.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
 import { assertValid } from "./support/schema.ts";
 
 const CHAT = "ahp-chat:/completions";
+
+/** What a session lists, for the slash command the wire test completes. */
+const COMMANDS: Customization[] = [
+	{
+		type: CustomizationType.Plugin,
+		id: "file:///demo",
+		uri: "file:///demo",
+		name: "demo",
+		children: [
+			{
+				type: CustomizationType.Prompt,
+				id: "file:///demo/prompts/fix.md",
+				uri: "file:///demo/prompts/fix.md",
+				name: "fix",
+			},
+		],
+	},
+];
 
 describe("mention parsing", () => {
 	it("finds a mention the cursor sits in", () => {
@@ -210,25 +226,25 @@ describe("completions", () => {
 describe("completions over the wire", () => {
 	let server: RunningServer;
 	let client: AhpClient;
-	let initialization: InitializeResult;
 	let workspace: string;
 
 	before(async () => {
 		workspace = mkdtempSync(join(tmpdir(), "pi-ahp-completions-wire-"));
 		writeFileSync(join(workspace, "notes.md"), "x");
 
-		const host = new AhpHost({ completionTriggerCharacters: [MENTION_TRIGGER] });
+		const host = new AhpHost();
 		installRootChannel(host, []);
 		host.serve({
 			completions: new CompletionService({
 				workingDirectoryFor: (channel) => (channel === CHAT ? workspace : undefined),
+				customizationsFor: (channel) => (channel === CHAT ? COMMANDS : undefined),
 			}),
 		});
 
 		server = await serveWebSocket(host, { host: "127.0.0.1", port: 0 });
 		client = new AhpClient(await WebSocketTransport.connect(`ws://127.0.0.1:${server.port}`));
 		client.connect();
-		initialization = await client.initialize({
+		await client.initialize({
 			clientId: "completions-client",
 			protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
 		});
@@ -240,24 +256,30 @@ describe("completions over the wire", () => {
 		rmSync(workspace, { recursive: true, force: true });
 	});
 
-	it("advertises only the trigger it can answer", () => {
-		// `/` is deliberately absent: pi's slash commands attach nothing, and
-		// every completion item must carry an attachment.
-		assert.deepEqual(initialization.completionTriggerCharacters, ["@"]);
-		assertValid("commands", "InitializeResult", initialization);
-	});
-
-	it("serves a schema-conforming result", async () => {
-		const result = await client.request("completions", {
+	it("serves schema-conforming results", async () => {
+		const mention = await client.request("completions", {
 			kind: CompletionItemKind.UserMessage,
 			channel: CHAT,
 			text: "see @not",
 			offset: 8,
 		});
+		const command = await client.request("completions", {
+			kind: CompletionItemKind.UserMessage,
+			channel: CHAT,
+			text: "/fi",
+			offset: 3,
+		});
 
-		assert.equal(result.items.length, 1);
-		assert.equal(result.items[0]?.insertText, "@notes.md");
-		assertValid("commands", "CompletionsResult", result);
+		assert.deepEqual(
+			mention.items.map((item) => item.insertText),
+			["@notes.md"],
+		);
+		assert.deepEqual(
+			command.items.map((item) => item.insertText),
+			["/fix "],
+		);
+		assertValid("commands", "CompletionsResult", mention);
+		assertValid("commands", "CompletionsResult", command);
 	});
 
 	it("rejects non-chat completion targets", async () => {

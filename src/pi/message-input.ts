@@ -15,6 +15,7 @@ import {
 	type TextRange,
 } from "@microsoft/agent-host-protocol";
 import { normalizeImageMimeType } from "./image-mime.ts";
+import { SLASH_COMMAND_DISPLAY_KIND } from "./slash-commands.ts";
 
 export interface PiMessageInput {
 	readonly text: string;
@@ -156,6 +157,10 @@ function prepareMessage(value: unknown): PreparedMessage {
 		}
 		switch (attachment.type) {
 			case MessageAttachmentKind.Resource: {
+				// A slash command's chip: the command in the text already runs it.
+				if (attachment.displayKind === SLASH_COMMAND_DISPLAY_KIND) {
+					break;
+				}
 				const resource = resourceText(attachment);
 				if ("rejectionReason" in resource) {
 					return resource;
