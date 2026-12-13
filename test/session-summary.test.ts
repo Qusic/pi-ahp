@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
 	type ActionEnvelope,
 	ActionType,
@@ -26,9 +26,12 @@ import { chatSummaryOf } from "../src/channels/chat.ts";
 import { aggregateSessionChats, sessionSummaryOf } from "../src/channels/session.ts";
 import { chatUri, ROOT_CHANNEL, sessionUri } from "../src/core/channels.ts";
 import type { PiBackend } from "../src/pi/chat-driver.ts";
+import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import type { BackendFactory } from "../src/pi/session-registry.ts";
 import { nextClientId, startHarness } from "./harness.ts";
 import { must } from "./support/assertions.ts";
+import { eventually } from "./support/async.ts";
+import { usePiEnvironment } from "./support/replay.ts";
 import { stubBackend } from "./support/stub-backend.ts";
 
 const START = "2025-01-01T00:00:00.000Z";
@@ -211,52 +214,51 @@ async function fixture(t: TestContext, createBackend?: BackendFactory) {
 }
 
 describe("session summary over the wire", () => {
-	it("publishes a Pi session name set outside a turn without persisting it again", async (t) => {
-		let emit: ((event: AgentSessionEvent) => void) | undefined;
-		const f = await fixture(t, ({ sessionManager }) =>
-			stubBackend({
-				subscribe(listener) {
-					emit = listener;
-					return () => {
-						emit = undefined;
-					};
-				},
-				async prompt(text) {
-					sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
-				},
-			}),
-		);
-		await f.start();
-		const live = must(f.harness.sessions?.get(f.session));
-		assert.equal(live.driver?.busy, false);
-		assert.equal((await f.list()).title, "go");
-
-		const setPiName = async (name: string, title: string) => {
-			f.notifications.length = 0;
-			live.sessionManager.appendSessionInfo(name);
-			must(emit)({ type: "session_info_changed", name: live.sessionManager.getSessionName() });
+	it("publishes a name pi sets outside a turn without persisting it again", async (t) => {
+		usePiEnvironment(t);
+		const faux = createFauxCore({});
+		faux.setResponses([fauxAssistantMessage("Done.")]);
+		let backend: InProcessPiBackend | undefined;
+		try {
+			const f = await fixture(t, async ({ workingDirectory, sessionManager }) => {
+				backend = await InProcessPiBackend.create({ cwd: workingDirectory, sessionManager });
+				backend.session.agent.streamFunction = faux.stream as never;
+				return backend;
+			});
+			await f.start();
+			const live = must(f.harness.sessions?.get(f.session));
+			await eventually("the first turn to end", () => live.driver?.busy === false);
+			// The first turn's own updates arrive before setPiName starts counting.
 			await f.client.ping();
 
-			assert.deepEqual(f.envelopes().find(({ action }) => action.type === ActionType.SessionTitleChanged)?.action, {
-				type: ActionType.SessionTitleChanged,
-				title,
-			});
-			assert.ok(f.changes().some(({ session, changes }) => session === f.session && changes.title === title));
-			assert.equal((f.harness.host.store.get(f.chat) as ChatState).title, title);
-			const listed = await f.list();
-			assert.equal(listed.title, title);
-			assert.deepEqual(listed.chats, [{ resource: f.chat, title }]);
-		};
+			const setPiName = async (name: string, title: string) => {
+				f.notifications.length = 0;
+				// What an extension's pi.setSessionName() calls.
+				must(backend).session.setSessionName(name);
+				await f.client.ping();
 
-		await setPiName("Named by Pi", "Named by Pi");
-		await setPiName("", "go");
-		assert.deepEqual(
-			live.sessionManager
-				.getEntries()
-				.filter((entry) => entry.type === "session_info")
-				.map((entry) => entry.name),
-			["Named by Pi", ""],
-		);
+				assert.deepEqual(f.envelopes().find(({ action }) => action.type === ActionType.SessionTitleChanged)?.action, {
+					type: ActionType.SessionTitleChanged,
+					title,
+				});
+				assert.deepEqual(f.changes(), [
+					{ channel: ROOT_CHANNEL, session: f.session, changes: { title } },
+					{ channel: ROOT_CHANNEL, session: f.session, changes: { chats: [{ resource: f.chat, title }] } },
+				]);
+			};
+
+			await setPiName("Named by pi", "Named by pi");
+			await setPiName("", "go");
+			assert.deepEqual(
+				live.sessionManager
+					.getEntries()
+					.filter((entry) => entry.type === "session_info")
+					.map((entry) => entry.name),
+				["Named by pi", ""],
+			);
+		} finally {
+			await backend?.dispose();
+		}
 	});
 
 	it("projects an active turn closed by backend startup failure", async (t) => {
