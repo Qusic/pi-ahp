@@ -63,12 +63,16 @@ export async function startHydratedSessionFixture(
 		deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 		includeImage?: boolean;
 		loadResources?: (workingDirectory: string) => Promise<PiResources>;
+		/** Writes the session to hydrate instead of the standard one; returns its file. */
+		writeSession?: (root: string, sessionId: string, workspace: string) => string;
 	} = {},
 ): Promise<HydratedSessionFixture> {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-hydrate-"));
 	const workspace = mkdtempSync(join(tmpdir(), "pi ahp hydrate cwd-"));
 	const sessionId = randomUUID();
-	const sessionFile = writeSessionFixture(root, sessionId, workspace, options.includeImage);
+	const sessionFile =
+		options.writeSession?.(root, sessionId, workspace) ??
+		writeSessionFixture(root, sessionId, workspace, options.includeImage);
 
 	const host = new AhpHost();
 	installRootChannel(host, []);

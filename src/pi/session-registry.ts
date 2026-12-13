@@ -47,8 +47,7 @@ import type { LiveSessionCatalogueEntry } from "./session-catalogue.ts";
 import { dispatchOlderTurns, loadTruncationTarget, truncationAnchor } from "./session-history.ts";
 import { SessionOperations } from "./session-operations.ts";
 import type { SessionManagerFactory } from "./session-storage.ts";
-import { fallbackSessionTitle, NEW_SESSION_TITLE } from "./session-title.ts";
-import { textFromPiUserContent } from "./user-message.ts";
+import { fallbackSessionTitle, firstUserText, NEW_SESSION_TITLE } from "./session-title.ts";
 
 /** Everything the host tracks for a live session. */
 export interface LiveSession {
@@ -216,7 +215,7 @@ export class SessionRegistry {
 			const owner = this.#byChat.get(channel);
 			if (owner) {
 				if (action.type === ActionType.ChatTurnStarted) {
-					this.#applyFallbackTitle(owner, action.message.text);
+					this.#applyFallbackTitle(owner);
 				}
 				const changed = this.#syncChatProjection(owner);
 				if (
@@ -852,28 +851,19 @@ export class SessionRegistry {
 		this.#renameChat(session, action.title);
 	}
 
-	#applyFallbackTitle(session: LiveSession, firstUserMessage: string): void {
+	#applyFallbackTitle(session: LiveSession): void {
 		const state = this.#host.store.get(session.uri) as SessionState | undefined;
 		if (state?.title !== NEW_SESSION_TITLE || session.sessionManager.getSessionName()) {
 			return;
 		}
-		const title = fallbackSessionTitle(firstUserMessage);
-		if (!title) {
-			return;
-		}
-
-		this.#publishTitle(session, title);
+		this.#publishTitle(session, this.#unnamedTitle(session));
 	}
 
 	#unnamedTitle(session: LiveSession): string {
-		for (const entry of session.sessionManager.getBranch()) {
-			if (entry.type !== "message" || entry.message.role !== "user") continue;
-			const title = fallbackSessionTitle(textFromPiUserContent(entry.message.content));
-			if (title) return title;
-		}
 		// The first prompt may have reached AHP but not yet been recorded by pi.
 		const chat = this.#host.store.get(session.chatChannel) as ChatState | undefined;
-		return fallbackSessionTitle(chat?.activeTurn?.message.text) ?? NEW_SESSION_TITLE;
+		const text = firstUserText(session.sessionManager.getEntries()) ?? chat?.activeTurn?.message.text;
+		return fallbackSessionTitle(text) ?? NEW_SESSION_TITLE;
 	}
 
 	#publishTitle(session: LiveSession, title: string): void {

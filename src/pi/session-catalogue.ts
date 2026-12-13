@@ -20,8 +20,7 @@ import { pathToFileUri } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import type { MetadataStore } from "./metadata-store.ts";
 import { PI_PROVIDER } from "./provider.ts";
-import { sessionDisplayTitle } from "./session-title.ts";
-import { textFromPiUserContent } from "./user-message.ts";
+import { sessionTitleOf } from "./session-title.ts";
 
 /** Page size when the client does not ask for one. */
 const DEFAULT_PAGE_SIZE = 30;
@@ -161,26 +160,8 @@ function readSessionSummary(file: SessionFile, metadata: MetadataStore): Session
 		return undefined;
 	}
 
-	const entries = manager.getEntries();
-	let firstUserMessage: string | undefined;
-	let createdAt: string | undefined;
-	for (const entry of entries) {
-		createdAt ??= entry.timestamp;
-		if (entry.type !== "message") {
-			continue;
-		}
-		const message = (entry as { message?: { role?: string; content?: unknown } }).message;
-		if (message?.role === "user") {
-			const text = textFromPiUserContent(message.content).trim();
-			if (text) {
-				firstUserMessage = text;
-				break;
-			}
-		}
-	}
-
 	const cwd = manager.getCwd();
-	const title = sessionDisplayTitle(manager.getSessionName(), firstUserMessage);
+	const title = sessionTitleOf(manager);
 	const chat = chatUri(sessionId);
 	return {
 		resource: sessionUri(sessionId),
@@ -190,7 +171,7 @@ function readSessionSummary(file: SessionFile, metadata: MetadataStore): Session
 			SessionStatus.Idle |
 			(metadata.sessions.get(sessionId, "read") ? SessionStatus.IsRead : 0) |
 			(metadata.sessions.get(sessionId, "archive") ? SessionStatus.IsArchived : 0),
-		createdAt: createdAt ?? new Date(file.mtimeMs).toISOString(),
+		createdAt: manager.getEntries()[0]?.timestamp ?? new Date(file.mtimeMs).toISOString(),
 		modifiedAt: new Date(file.mtimeMs).toISOString(),
 		chats: [{ resource: chat, title }],
 		defaultChat: chat,

@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { utimesSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	type ChatState,
@@ -37,6 +38,7 @@ import { type HydratedSessionFixture, startHydratedSessionFixture } from "./supp
 import { ONE_PIXEL_PNG } from "./support/images.ts";
 import { prompt } from "./support/pi-resources.ts";
 import { assertValid } from "./support/schema.ts";
+import { fixtureSessionDirectory } from "./support/session-files.ts";
 
 class BlockingCatalogue extends PiSessionCatalogue {
 	readonly lookupStarted = Promise.withResolvers<void>();
@@ -277,4 +279,25 @@ it("lists what pi finds in a cold session's directory in its first snapshot", as
 	assert.deepEqual(state.customizations, customizationsOf(resources));
 	assert.deepEqual(directories, [fixture.workspace]);
 	assertValid("state", "SessionState", state);
+});
+
+it("titles a cleared chat by its first message, as pi's session list does", async (t) => {
+	const fixture = await startHydratedSessionFixture({
+		writeSession: (root, id, cwd) => {
+			const manager = SessionManager.create(cwd, fixtureSessionDirectory(root, cwd), { id });
+			manager.appendMessage({ role: "user", content: "one", timestamp: 0 });
+			manager.appendMessage(fauxAssistantMessage("first answer"));
+			// Clearing the chat starts the conversation over on a new branch.
+			manager.resetLeaf();
+			manager.appendMessage({ role: "user", content: "three", timestamp: 0 });
+			manager.appendMessage(fauxAssistantMessage("third answer"));
+			return must(manager.getSessionFile());
+		},
+	});
+	t.after(() => fixture.close());
+
+	const listed = must((await fixture.client.request("listSessions", { channel: ROOT_CHANNEL })).items[0]);
+	const { result } = await fixture.client.subscribe(sessionUri(fixture.sessionId));
+
+	assert.deepEqual([listed.title, (must(result.snapshot).state as SessionState).title], ["one", "one"]);
 });

@@ -31,7 +31,7 @@ import { modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { PI_PROVIDER } from "./provider.ts";
 import type { PiSessionCatalogue } from "./session-catalogue.ts";
 import type { SessionOperations } from "./session-operations.ts";
-import { sessionDisplayTitle } from "./session-title.ts";
+import { sessionTitleOf } from "./session-title.ts";
 import { initialTurnsWindow } from "./turn-paging.ts";
 
 export interface SessionHydratorOptions {
@@ -139,7 +139,7 @@ export class SessionHydrator implements ChannelHydrator {
 			// transcript timestamp remains a valid fallback for this snapshot.
 		}
 		const workingDirectory = manager.getCwd();
-		const title = sessionDisplayTitle(manager.getSessionName(), firstUserText(allTurns));
+		const title = sessionTitleOf(manager);
 		const resources = workingDirectory ? await this.#options.loadResources?.(workingDirectory) : undefined;
 
 		// Another create/adopt or disposal may have won during file I/O. From this
@@ -214,15 +214,4 @@ export class SessionHydrator implements ChannelHydrator {
 
 		this.#options.log?.(`hydrated ${session} with ${turns.length} turns`);
 	}
-}
-
-function firstUserText(
-	turns: readonly { message: { text: string; origin: { kind: MessageKind } } }[],
-): string | undefined {
-	for (const turn of turns) {
-		if (turn.message.origin.kind === MessageKind.User && turn.message.text.trim()) {
-			return turn.message.text;
-		}
-	}
-	return undefined;
 }
