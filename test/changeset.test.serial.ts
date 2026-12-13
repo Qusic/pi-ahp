@@ -46,7 +46,7 @@ import { useEnvironmentVariable } from "./support/environment.ts";
 import { startHydratedSessionFixture } from "./support/hydrated-session.ts";
 import { assertValid } from "./support/schema.ts";
 import { persistentSessionManagerFactory, persistentSessionStorage } from "./support/session-storage.ts";
-import { stubBackend } from "./support/stub-backend.ts";
+import { noPiResources, stubBackend } from "./support/stub-backend.ts";
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -105,6 +105,7 @@ describe("Git changesets", () => {
 			sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 			metadata,
 			createBackend: () => stubBackend(),
+			loadResources: noPiResources,
 			deleteFile: () => ({ ok: true }),
 		});
 		server = await serveWebSocket(built.host, { host: "127.0.0.1", port: 0 });
@@ -395,6 +396,7 @@ it("resumes changeset updates when durable session deletion fails", async () => 
 		sessionStorage: persistentSessionStorage(sessionRoot, metadata),
 		metadata,
 		createBackend: () => stubBackend(),
+		loadResources: noPiResources,
 		deleteFile: () => {
 			deletionAttempts += 1;
 			return { ok: false, error: "deletion blocked" };

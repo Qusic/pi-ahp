@@ -6,9 +6,12 @@ import {
 	createCodemodeExtension,
 	createMcpExtension,
 	createToolSearchExtension,
+	DefaultResourceLoader,
+	getAgentDir,
 	type InlineExtension,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { PiResources } from "./customizations.ts";
 import { readProjectTrust } from "./project-trust.ts";
 
 /**
@@ -35,6 +38,23 @@ export async function createPiServices(cwd: string, log?: (message: string) => v
 	for (const { path, error } of extensions.errors) log?.(`error: ${path}: ${error}`);
 	for (const { path, warning } of extensions.warnings ?? []) log?.(`warning: ${path}: ${warning}`);
 	return services;
+}
+
+/**
+ * The skills and prompt templates a session in `cwd` loads, found without
+ * running an extension, so a session can show them before its agent starts.
+ */
+export async function loadPiResources(cwd: string): Promise<PiResources> {
+	const loader = new DefaultResourceLoader({
+		cwd,
+		agentDir: getAgentDir(),
+		settingsManager: settingsFor(cwd),
+		noExtensions: true,
+		noThemes: true,
+		noContextFiles: true,
+	});
+	await loader.reload();
+	return { skills: loader.getSkills().skills, prompts: loader.getPrompts().prompts };
 }
 
 function settingsFor(cwd: string): SettingsManager {

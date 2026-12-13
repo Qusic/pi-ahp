@@ -39,6 +39,7 @@ import type { AhpHost, ChatTruncationRouter, SessionMetadataActionRouter } from 
 import { fileUriToPath } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import { ChatDriver, type PiBackend } from "./chat-driver.ts";
+import { customizationsOf } from "./customizations.ts";
 import { messageRejectionReason } from "./message-input.ts";
 import type { MetadataStore } from "./metadata-store.ts";
 import { PI_PROVIDER } from "./provider.ts";
@@ -87,7 +88,7 @@ function unsupportedClientActionReason(action: StateAction): string | undefined 
 		case ActionType.ChatWorkingDirectoryRemoved:
 			return "This agent does not support changing working directories";
 		case ActionType.SessionCustomizationToggled:
-			return "This host does not support customizations";
+			return "This host cannot toggle customizations";
 		case ActionType.SessionMcpServerStartRequested:
 		case ActionType.SessionMcpServerStopRequested:
 		case ActionType.SessionMcpServerBackgroundRequested:
@@ -639,6 +640,15 @@ export class SessionRegistry {
 				return;
 			}
 			session.driver = driver;
+			// What the agent loaded, its extensions' own resources included, replaces
+			// the list a session showed before it started.
+			const resources = backend.resources?.();
+			if (resources) {
+				this.#host.dispatchServerAction(session.uri, {
+					type: ActionType.SessionCustomizationsChanged,
+					customizations: customizationsOf(resources),
+				});
+			}
 			this.#host.dispatchServerAction(session.uri, { type: ActionType.SessionReady });
 			// What pi runs on can differ from the selection seeded before it started.
 			driver.publishSelection();

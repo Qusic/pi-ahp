@@ -28,12 +28,14 @@ import { RpcError } from "@microsoft/agent-host-protocol/client";
 import { chatUri, ROOT_CHANNEL, sessionUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import { pathToFileUri } from "../src/core/uri.ts";
+import { customizationsOf, type PiResources } from "../src/pi/customizations.ts";
 import { PiSessionCatalogue } from "../src/pi/session-catalogue.ts";
 import { SessionHydrator } from "../src/pi/session-hydrator.ts";
 import { SessionOperations } from "../src/pi/session-operations.ts";
 import { expectRpcError, must } from "./support/assertions.ts";
 import { type HydratedSessionFixture, startHydratedSessionFixture } from "./support/hydrated-session.ts";
 import { ONE_PIXEL_PNG } from "./support/images.ts";
+import { prompt } from "./support/pi-resources.ts";
 import { assertValid } from "./support/schema.ts";
 
 class BlockingCatalogue extends PiSessionCatalogue {
@@ -256,4 +258,23 @@ it("preserves catalogue modifiedAt when a disk session becomes a live overlay", 
 	} finally {
 		await fixture.close();
 	}
+});
+
+it("lists what pi finds in a cold session's directory in its first snapshot", async (t) => {
+	const resources: PiResources = { skills: [], prompts: [prompt("/prompts/fix.md")] };
+	const directories: string[] = [];
+	const fixture = await startHydratedSessionFixture({
+		loadResources: async (directory) => {
+			directories.push(directory);
+			return resources;
+		},
+	});
+	t.after(() => fixture.close());
+
+	const { result } = await fixture.client.subscribe(sessionUri(fixture.sessionId));
+	const state = result.snapshot?.state as SessionState;
+
+	assert.deepEqual(state.customizations, customizationsOf(resources));
+	assert.deepEqual(directories, [fixture.workspace]);
+	assertValid("state", "SessionState", state);
 });

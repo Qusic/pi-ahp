@@ -15,6 +15,7 @@ import {
 	type ActionEnvelope,
 	ActionType,
 	type ChatState,
+	CustomizationEnablementKind,
 	JsonRpcErrorCodes,
 	MessageAttachmentKind,
 	MessageKind,
@@ -26,9 +27,12 @@ import {
 import { type AhpClient, RpcError, type Subscription } from "@microsoft/agent-host-protocol/client";
 import { chatUri, ROOT_CHANNEL, sessionUri } from "../src/core/channels.ts";
 import { pathToFileUri } from "../src/core/uri.ts";
+import { customizationsOf, type PiResources } from "../src/pi/customizations.ts";
 import { PI_PROVIDER } from "../src/pi/provider.ts";
 import { type Harness, nextClientId, startHarness } from "./harness.ts";
+import { prompt } from "./support/pi-resources.ts";
 import { assertValid } from "./support/schema.ts";
+import { stubBackend } from "./support/stub-backend.ts";
 
 async function nextEvent(
 	subscription: Subscription,
@@ -417,5 +421,64 @@ describe("renaming a session", () => {
 		});
 		await client.ping();
 		assert.equal((harness.host.store.get(uri) as SessionState).title, "Ship the release");
+	});
+});
+
+describe("a live session's customizations", () => {
+	const resources: PiResources = { skills: [], prompts: [prompt("/prompts/fix.md")] };
+
+	it("lists what the agent loaded before the session is ready", async (t) => {
+		const start = Promise.withResolvers<void>();
+		const harness = await startHarness({
+			sessions: true,
+			createBackend: async () => {
+				await start.promise;
+				return stubBackend({ resources: () => resources });
+			},
+		});
+		t.after(() => harness.dispose());
+		const client = await harness.connect();
+		await client.initialize({ clientId: nextClientId(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS });
+		const uri = sessionUri(randomUUID());
+		await client.request("createSession", { channel: uri });
+		await client.subscribe(uri);
+		const events = client.attachSubscription(uri);
+
+		start.resolve();
+		const seen: string[] = [];
+		await nextEvent(events, (event) => {
+			if (event.type !== "action") return false;
+			const type = (event as unknown as { params: ActionEnvelope }).params.action.type;
+			seen.push(type);
+			return type === ActionType.SessionReady;
+		});
+
+		assert.deepEqual(seen, [ActionType.SessionCustomizationsChanged, ActionType.SessionReady]);
+		assert.deepEqual((harness.host.store.get(uri) as SessionState).customizations, customizationsOf(resources));
+	});
+
+	it("refuses to toggle one", async (t) => {
+		const harness = await startHarness({
+			sessions: true,
+			createBackend: () => stubBackend({ resources: () => resources }),
+		});
+		t.after(() => harness.dispose());
+		const client = await harness.connect();
+		await client.initialize({ clientId: nextClientId(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS });
+		const uri = sessionUri(randomUUID());
+		await client.request("createSession", { channel: uri });
+		await client.subscribe(uri);
+		const listed = customizationsOf(resources);
+		const events = client.attachSubscription(uri);
+
+		client.dispatch(uri, {
+			type: ActionType.SessionCustomizationToggled,
+			id: "file:///prompts/fix.md",
+			enablement: [{ kind: CustomizationEnablementKind.Session, enabled: false }],
+		});
+		const event = await nextEvent(events, (candidate) => candidate.type === "action");
+
+		assert.equal((event.params as ActionEnvelope).rejectionReason, "This host cannot toggle customizations");
+		assert.deepEqual((harness.host.store.get(uri) as SessionState).customizations, listed);
 	});
 });

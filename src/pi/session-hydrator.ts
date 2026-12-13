@@ -24,6 +24,7 @@ import { chatSummaryOf } from "../channels/chat.ts";
 import { chatIdFromUri, chatUri, sessionIdFromUri, sessionUri } from "../core/channels.ts";
 import type { AhpHost, ChannelHydrator } from "../core/host.ts";
 import { pathToFileUri } from "../core/uri.ts";
+import { customizationsOf, type PiResources } from "./customizations.ts";
 import { rebuildHistoryFromSession } from "./history.ts";
 import type { MetadataStore } from "./metadata-store.ts";
 import { modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
@@ -49,6 +50,8 @@ export interface SessionHydratorOptions {
 	 * model is selected" — and a client with an empty picker cannot send.
 	 */
 	readonly fallbackSelection?: () => ModelSelection | undefined;
+	/** What pi finds in a session's directory, listed before its agent starts. */
+	readonly loadResources?: (workingDirectory: string) => Promise<PiResources>;
 	/**
 	 * Registers the loaded session so it can later run turns.
 	 *
@@ -137,6 +140,7 @@ export class SessionHydrator implements ChannelHydrator {
 		}
 		const workingDirectory = manager.getCwd();
 		const title = sessionDisplayTitle(manager.getSessionName(), firstUserText(allTurns));
+		const resources = workingDirectory ? await this.#options.loadResources?.(workingDirectory) : undefined;
 
 		// Another create/adopt or disposal may have won during file I/O. From this
 		// check through adoption there is no await, so live state cannot be
@@ -192,6 +196,7 @@ export class SessionHydrator implements ChannelHydrator {
 			lifecycle: SessionLifecycle.Ready,
 			...(workingDirectory ? { workingDirectories: [pathToFileUri(workingDirectory)] } : {}),
 			activeClients: [],
+			...(resources ? { customizations: customizationsOf(resources) } : {}),
 			chats: [chatSummaryOf(chatState)],
 			defaultChat: chat,
 			_meta: { piSessionFile: file, hydrated: true },

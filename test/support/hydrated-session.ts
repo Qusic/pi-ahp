@@ -10,6 +10,7 @@ import { installRootChannel } from "../../src/channels/root.ts";
 import { ROOT_CHANNEL } from "../../src/core/channels.ts";
 import { AhpHost } from "../../src/core/host.ts";
 import type { PiBackend } from "../../src/pi/chat-driver.ts";
+import type { PiResources } from "../../src/pi/customizations.ts";
 import { MetadataStore } from "../../src/pi/metadata-store.ts";
 import { PiSessionCatalogue } from "../../src/pi/session-catalogue.ts";
 import { SessionHydrator } from "../../src/pi/session-hydrator.ts";
@@ -61,6 +62,7 @@ export async function startHydratedSessionFixture(
 	options: {
 		deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 		includeImage?: boolean;
+		loadResources?: (workingDirectory: string) => Promise<PiResources>;
 	} = {},
 ): Promise<HydratedSessionFixture> {
 	const root = mkdtempSync(join(tmpdir(), "pi-ahp-hydrate-"));
@@ -104,6 +106,7 @@ export async function startHydratedSessionFixture(
 			isDisposing: (session) => sessions.isDisposing(session),
 			adopt: (session) => void sessions.adopt(session),
 			fallbackSelection: () => ({ id: "fallback-model", config: { thinkingLevel: "medium" } }),
+			...(options.loadResources ? { loadResources: options.loadResources } : {}),
 		}),
 		sessions: {
 			create: (params) => sessions.create(params),

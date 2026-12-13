@@ -11,6 +11,7 @@ import { sessionUri } from "../core/channels.ts";
 import { AhpHost, type HostOptions } from "../core/host.ts";
 import { ChangesetService } from "../pi/changeset-service.ts";
 import { CompletionService, MENTION_TRIGGER } from "../pi/completions.ts";
+import type { PiResources } from "../pi/customizations.ts";
 import { deleteSessionFile } from "../pi/delete-session.ts";
 import { InProcessPiBackend } from "../pi/in-process-backend.ts";
 import type { MetadataStore } from "../pi/metadata-store.ts";
@@ -18,7 +19,7 @@ import { buildAgentInfo, modelSelectionId, THINKING_CONFIG_KEY } from "../pi/mod
 import { ParcelWatchPool } from "../pi/parcel-watch-pool.ts";
 import { ResourceService } from "../pi/resource-service.ts";
 import { ResourceWatchService } from "../pi/resource-watch.ts";
-import { createPiServices } from "../pi/services.ts";
+import { createPiServices, loadPiResources } from "../pi/services.ts";
 import type { PiSessionCatalogue } from "../pi/session-catalogue.ts";
 import { SessionConfigService } from "../pi/session-config.ts";
 import { SessionHydrator } from "../pi/session-hydrator.ts";
@@ -37,6 +38,8 @@ export interface PiHostOptions extends HostOptions {
 	readonly deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 	/** Injectable for tests; defaults to an in-process `AgentSession`. */
 	readonly createBackend?: BackendFactory;
+	/** Injectable for tests; defaults to what pi finds in the directory. */
+	readonly loadResources?: (workingDirectory: string) => Promise<PiResources>;
 	/** Explicit storage boundary; tests cannot accidentally fall back to user data. */
 	readonly sessionStorage: PiSessionStorage;
 	/** Explicit AHP sidecar, separate from Pi's session corpus. */
@@ -144,6 +147,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		// Adopted without a backend; one starts on the first turn.
 		adopt: (session) => void sessions.adopt(session),
 		fallbackSelection,
+		loadResources: options.loadResources ?? loadPiResources,
 		...(options.log ? { log: options.log } : {}),
 	});
 	const changesets = new ChangesetService(host, {

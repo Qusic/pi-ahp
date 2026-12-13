@@ -19,6 +19,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ModelSelection } from "@microsoft/agent-host-protocol";
 import type { PiBackend } from "./chat-driver.ts";
+import type { PiResources } from "./customizations.ts";
 import { prepareImagesForPi } from "./image-input.ts";
 import { findModelBySelectionId, modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { createPiServices } from "./services.ts";
@@ -148,6 +149,11 @@ export class InProcessPiBackend implements PiBackend {
 			return undefined;
 		}
 		return { id: modelSelectionId(model), config: { [THINKING_CONFIG_KEY]: this.#session.thinkingLevel } };
+	}
+
+	resources(): PiResources {
+		const loader = this.#session.resourceLoader;
+		return { skills: loader.getSkills().skills, prompts: loader.getPrompts().prompts };
 	}
 
 	/**

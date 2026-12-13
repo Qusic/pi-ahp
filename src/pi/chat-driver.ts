@@ -39,6 +39,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import type { AhpHost } from "../core/host.ts";
+import type { PiResources } from "./customizations.ts";
 import { TurnMapper } from "./event-mapper.ts";
 import { messageInputForPi } from "./message-input.ts";
 import type { TurnResult } from "./pi-output.ts";
@@ -77,6 +78,8 @@ export interface PiBackend {
 	selectModel?(selection: ModelSelection): Promise<void>;
 	/** The model and reasoning effort a new message would use by default. */
 	currentSelection?(): ModelSelection | undefined;
+	/** The skills and prompt templates the agent loaded, its extensions' included once started. */
+	resources?(): PiResources;
 	/**
 	 * Moves the conversation back to an earlier point.
 	 *
