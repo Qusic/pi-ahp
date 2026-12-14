@@ -29,16 +29,27 @@ import {
 /** What the model is told when a client is gone before its call returns. */
 export const CLIENT_LEFT_MESSAGE = "The client that provides this tool left the session before it finished.";
 
-/** A client tool name as pi shows it to the model: the client's id, then the tool's. */
+/**
+ * A client tool name as pi shows it to the model: the client's id, then the tool's.
+ *
+ * The limit is 50 characters of `[A-Za-z0-9_-]`, the strictest pi provider's:
+ * pi-claude-code rejects the whole tool list otherwise. A name that does not fit,
+ * such as one with a UUID client id, keeps the tool's name readable behind a
+ * hash of both original fields, so shortening or punctuation cannot merge tools.
+ */
 export function clientToolName(clientId: string, toolName: string): string {
-	// Model APIs accept letters, digits, `_` and `-`, up to 64 characters.
-	const safe = (value: string) => value.replace(/[^A-Za-z0-9_-]/gu, "_");
-	const name = `${safe(clientId)}_${safe(toolName)}`;
-	if (name.length <= 64) return name;
-	// Client ids are often long UUIDs. Keep the tool's name readable and stay
-	// distinct with a hash of the whole name instead of cutting it short.
-	const hash = createHash("sha256").update(`${clientId}\0${toolName}`).digest("hex").slice(0, 8);
-	return `${name.slice(0, 64 - hash.length - 1)}_${hash}`;
+	const name = `${clientId}_${toolName}`;
+	if (name.length <= 50 && /^[A-Za-z0-9-]+$/.test(clientId) && /^[A-Za-z0-9_-]+$/.test(toolName)) {
+		return name;
+	}
+	// Keep the tool readable even with UUID clients. Hash both original fields
+	// so truncation, punctuation and ambiguous separators don't merge tools.
+	const hash = createHash("sha256")
+		.update(JSON.stringify([clientId, toolName]))
+		.digest("hex")
+		.slice(0, 12);
+	const safeTool = toolName.replace(/[^A-Za-z0-9_-]/gu, "_");
+	return `_${hash}_${safeTool.slice(0, 50 - hash.length - 2)}`;
 }
 
 interface Registration {

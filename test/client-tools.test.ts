@@ -353,8 +353,15 @@ it("takes VS Code's tools even though it also sends customizations", async (t) =
 
 it("names a client tool by its client and tool, within the model's limits", () => {
 	assert.equal(clientToolName("vscode", "runTests"), "vscode_runTests");
-	assert.equal(clientToolName("paseo:agent/1", "create.agent"), "paseo_agent_1_create_agent");
+	const client = "f45abb10-ffbe-49d0-9448-981d424d8421";
+	const tool = "paseo__create_agent";
+	const name = clientToolName(client, tool);
+	assert.match(name, /^[A-Za-z0-9_-]{1,50}$/);
+	assert.ok(name.endsWith(tool));
+	assert.equal(name, clientToolName(client, tool));
+	assert.notEqual(name, clientToolName(client.replace("f", "a"), tool));
+	assert.notEqual(clientToolName("a:b", "create.agent"), clientToolName("a_b", "create_agent"));
 	const long = clientToolName("c".repeat(40), "t".repeat(40));
-	assert.equal(long.length, 64);
+	assert.equal(long.length, 50);
 	assert.notEqual(long, clientToolName("c".repeat(40), `${"t".repeat(39)}u`));
 });
