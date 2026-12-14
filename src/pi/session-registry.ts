@@ -120,8 +120,9 @@ function activeClientRejectionReason(
 		return "An active client requires a clientId and a tools array";
 	}
 	if (client.clientId !== clientId) return "A client can only set its own active-client entry";
-	// Customizations come from pi's own resources; client plugins are not loaded into pi.
-	if (client.customizations?.length) return "This host does not accept client customizations";
+	// Client customizations are kept in state but not loaded into pi, whose own
+	// resources are what it runs. VS Code sends them with every entry, so
+	// refusing them would refuse its tools and its sessions too.
 	return client.tools.every((tool) => typeof tool?.name === "string" && tool.name.length > 0)
 		? undefined
 		: "Every client tool requires a name";

@@ -18,6 +18,7 @@ import {
 import {
 	ActionType,
 	type ChatState,
+	CustomizationType,
 	ResponsePartKind,
 	type SessionState,
 	type StateAction,
@@ -279,8 +280,24 @@ it("only lets a client manage its own entry and its own tool calls", async (t) =
 	);
 });
 
+it("takes VS Code's tools even though it also sends customizations", async (t) => {
+	const fixture = await start(t, [fauxAssistantMessage("Unused.")]);
+	const reason = await rejectionOf(fixture, fixture.session, {
+		type: ActionType.SessionActiveClientSet,
+		activeClient: {
+			clientId: fixture.clientId,
+			tools: [ECHO],
+			customizations: [{ type: CustomizationType.Plugin, id: "plugin", uri: "file:///plugin", name: "Plugin" }],
+		},
+	});
+	assert.equal(reason, undefined);
+	assert.equal(sessionState(fixture).activeClients[0]?.tools.length, 1);
+});
+
 it("names a client tool by its client and tool, within the model's limits", () => {
 	assert.equal(clientToolName("vscode", "runTests"), "vscode_runTests");
 	assert.equal(clientToolName("paseo:agent/1", "create.agent"), "paseo_agent_1_create_agent");
-	assert.equal(clientToolName("c".repeat(40), "t".repeat(40)).length, 64);
+	const long = clientToolName("c".repeat(40), "t".repeat(40));
+	assert.equal(long.length, 64);
+	assert.notEqual(long, clientToolName("c".repeat(40), `${"t".repeat(39)}u`));
 });
