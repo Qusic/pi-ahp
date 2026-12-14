@@ -59,6 +59,8 @@ export async function startHarness(
 		workingDirectory?: string;
 		/** Backend for live session tests; omitted for storage-only sessions. */
 		createBackend?: BackendFactory;
+		/** How long a disconnected active client keeps its place. */
+		activeClientGraceMs?: number;
 		/** Durable deletion boundary. */
 		deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 		/** Durable session root; defaults to a fixture-owned temporary directory. */
@@ -95,6 +97,7 @@ export async function startHarness(
 					return { ok: true };
 				}),
 			findSessionFile: (id) => catalogue.findSessionFile(id),
+			...(options.activeClientGraceMs !== undefined ? { activeClientGraceMs: options.activeClientGraceMs } : {}),
 		});
 		sessions = registry;
 		host.serve({
