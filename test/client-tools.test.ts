@@ -365,3 +365,17 @@ it("names a client tool by its client and tool, within the model's limits", () =
 	assert.equal(long.length, 50);
 	assert.notEqual(long, clientToolName("c".repeat(40), `${"t".repeat(39)}u`));
 });
+
+it("reports invalid arguments without ever authorizing client execution", async (t) => {
+	const fixture = await start(t, [
+		() => fauxAssistantMessage(fauxToolCall(clientToolName(fixture.clientId, "echo"), {}), { stopReason: "toolUse" }),
+		fauxAssistantMessage("Rejected"),
+	]);
+	join(fixture);
+	await eventually("the client to be active", () => sessionState(fixture).activeClients.length === 1);
+	fixture.client.dispatch(fixture.chat, userTurnStarted("invalid", "Missing text", new Date().toISOString()));
+	await eventually("the validation failure", () => fixture.requests.length === 2 && !chatState(fixture).activeTurn);
+	const [call] = toolCalls(fixture);
+	assert.equal(call?.status, ToolCallStatus.Completed);
+	assert.equal(call.success, false);
+});

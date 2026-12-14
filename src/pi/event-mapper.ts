@@ -125,6 +125,7 @@ interface TurnInFlight {
 	readonly liveToolCalls: Map<string, string>;
 	/** Calls an active client runs: the client reports their progress and result, not pi. */
 	readonly clientToolCalls: Set<string>;
+	readonly awaitingExecution: Map<string, Extract<StateAction, { type: ActionType.ChatToolCallReady }>>;
 	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
 	result: TurnResult;
 }
@@ -142,6 +143,7 @@ function turnInFlight(id: string, startedAt: number): TurnInFlight {
 		reasoning: undefined,
 		liveToolCalls: new Map(),
 		clientToolCalls: new Set(),
+		awaitingExecution: new Map(),
 		result: { outcome: "complete" },
 	};
 }
@@ -549,21 +551,27 @@ export class TurnMapper {
 			? JSON.stringify(delta.toolCall?.arguments ?? {})
 			: described.toolInput;
 		this.#turn.liveToolCalls.set(toolCallId, finished);
-		return [
-			{
-				type: ActionType.ChatToolCallReady,
-				turnId: this.turnId,
-				toolCallId,
-				invocationMessage,
-				...(toolInput !== undefined ? { toolInput } : {}),
-				confirmed: ToolCallConfirmationReason.Setting,
-			},
-		];
+		const ready = {
+			type: ActionType.ChatToolCallReady,
+			turnId: this.turnId,
+			toolCallId,
+			invocationMessage,
+			...(toolInput !== undefined ? { toolInput } : {}),
+			confirmed: ToolCallConfirmationReason.Setting,
+		} as const;
+		// A model can keep streaming other calls before pi validates and runs
+		// this one. Sending Ready here would let the client execute too early.
+		if (!this.#turn.clientToolCalls.has(toolCallId)) return [ready];
+		this.#turn.awaitingExecution.set(toolCallId, ready);
+		return [];
 	}
 
 	#onToolUpdate(event: { toolCallId: string; partialResult?: unknown }): StateAction[] {
-		if (!this.#turn.liveToolCalls.has(event.toolCallId) || this.#turn.clientToolCalls.has(event.toolCallId)) {
-			return [];
+		if (!this.#turn.liveToolCalls.has(event.toolCallId)) return [];
+		if (this.#turn.clientToolCalls.has(event.toolCallId)) {
+			const ready = this.#turn.awaitingExecution.get(event.toolCallId);
+			this.#turn.awaitingExecution.delete(event.toolCallId);
+			return ready ? [ready] : [];
 		}
 		const content = toolResultContent(event.partialResult);
 		return content
@@ -590,7 +598,19 @@ export class TurnMapper {
 			return [];
 		}
 		const result = toolCallResult(finished, event.result, event.isError === true);
-		return [{ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId: event.toolCallId, result }];
+		const complete = {
+			type: ActionType.ChatToolCallComplete,
+			turnId: this.turnId,
+			toolCallId: event.toolCallId,
+			result,
+		} as const;
+		const skipped = this.#turn.awaitingExecution.get(event.toolCallId);
+		if (!skipped) return [complete];
+		// Pi rejected the call before execute. AHP cannot complete a streaming
+		// call directly. Advance it without authorizing client execution.
+		this.#turn.awaitingExecution.delete(event.toolCallId);
+		const { confirmed: _, ...unconfirmed } = skipped;
+		return [unconfirmed, complete];
 	}
 
 	// ── Turn termination ────────────────────────────────────────────────────
