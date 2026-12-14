@@ -3,7 +3,7 @@
  * `pi-ahp` — starts the host and prints the endpoint clients connect to.
  */
 
-import { loadDirectListenerSettings, SettingsError } from "../host/direct-settings.ts";
+import { listeningMessage, loadDirectListenerSettings, SettingsError } from "../host/direct-settings.ts";
 import { closeOnSignal, startHost, VERSION } from "../host/serve.ts";
 
 function log(message: string): void {
@@ -43,11 +43,7 @@ async function main(): Promise<void> {
 		...(verbose ? { log } : {}),
 	});
 
-	log(
-		settings.token
-			? `pi-ahp listening on ws://${server.host}:${server.port}?token=${settings.token}`
-			: `pi-ahp listening on ws://${server.host}:${server.port} (no token — anyone who can reach ${server.host} can drive the agent)`,
-	);
+	log(listeningMessage(server, settings.token, process.stderr.isTTY === true));
 	log(`working directory: ${workingDirectory}`);
 
 	closeOnSignal(server);
