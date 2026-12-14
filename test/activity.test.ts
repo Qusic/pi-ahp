@@ -11,7 +11,13 @@ import { describe, it } from "node:test";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { ActionType, type ChatState, chatReducer, type StateAction } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
-import { describeToolCall, RESPONDING_ACTIVITY, THINKING_ACTIVITY, toolCallDescription } from "../src/pi/activity.ts";
+import {
+	COMPACTING_ACTIVITY,
+	describeToolCall,
+	RESPONDING_ACTIVITY,
+	THINKING_ACTIVITY,
+	toolCallDescription,
+} from "../src/pi/activity.ts";
 import { TurnMapper } from "../src/pi/event-mapper.ts";
 import { userTurnStarted } from "./support/actions.ts";
 import { assertValid } from "./support/schema.ts";
@@ -115,6 +121,20 @@ describe("activity over a turn", () => {
 			[run(reasoning).state.activity, run(answered).state.activity],
 			[THINKING_ACTIVITY, RESPONDING_ACTIVITY],
 		);
+	});
+
+	it("says compacting until the compaction ends, however it ends", () => {
+		for (const outcome of [
+			{ aborted: false, result: { summary: "s", firstKeptEntryId: "a1", tokensBefore: 100 } },
+			{ aborted: true, result: undefined },
+		]) {
+			const { actions } = run([
+				event({ type: "compaction_start", reason: "threshold" }),
+				event({ type: "compaction_end", reason: "threshold", willRetry: false, ...outcome }),
+			]);
+
+			assert.deepEqual(activities(actions), [COMPACTING_ACTIVITY, undefined]);
+		}
 	});
 
 	it("clears the description when the turn ends", () => {

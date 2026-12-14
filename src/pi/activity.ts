@@ -183,3 +183,4 @@ export function toolCallDescription(toolName: string, args: unknown, workingDire
 
 export const THINKING_ACTIVITY = "Thinking";
 export const RESPONDING_ACTIVITY = "Responding";
+export const COMPACTING_ACTIVITY = "Compacting conversation";
