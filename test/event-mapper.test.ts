@@ -19,6 +19,7 @@ import {
 	ResponsePartKind,
 	SessionStatus,
 	type StateAction,
+	ToolCallContributorKind,
 	ToolCallStatus,
 	TurnState,
 } from "@microsoft/agent-host-protocol";
@@ -874,4 +875,29 @@ describe("event mapper — injected messages", () => {
 			.map((action) => ("id" in action.part ? action.part.id : undefined));
 		assert.equal(new Set(ids).size, ids.length, "part ids collided across the split");
 	});
+});
+
+it("waits for client execution before releasing a streamed call to a fast client", () => {
+	const mapper = new TurnMapper(TURN, 0, {
+		clientCall: (name) =>
+			name === "client_archive"
+				? {
+						contributor: { kind: ToolCallContributorKind.Client, clientId: "client" },
+						toolName: "archive",
+						displayName: "Archive",
+					}
+				: undefined,
+	});
+	mapper.handle(pi.assistantStart());
+	mapper.handle(pi.toolStart(0, "a", "client_archive"));
+	assert.deepEqual(mapper.handle(pi.toolEnd(0, "a", "client_archive", { id: "probe" })), []);
+	mapper.handle(pi.toolStart(1, "b", "read"));
+	assert.equal(mapper.handle(pi.toolEnd(1, "b", "read", {}))[0]?.type, ActionType.ChatToolCallReady);
+	mapper.handle(pi.assistantEnd(undefined, "toolUse"));
+	const update = pi.execUpdate("a", "client_archive", "");
+	const [ready] = mapper.handle(update);
+	assert.equal(ready?.type, ActionType.ChatToolCallReady);
+	assert.equal(ready.toolCallId, "a");
+	assert.equal(ready.toolInput, '{"id":"probe"}');
+	assert.deepEqual(mapper.handle(update), []);
 });

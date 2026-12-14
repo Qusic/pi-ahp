@@ -197,16 +197,20 @@ export class ClientTools {
 			description: tool.description?.trim() || `${tool.title ?? tool.name}, provided by ${owner}`,
 			parameters: (tool.inputSchema ?? { type: "object", properties: {} }) as never,
 			...(tool.annotations ? { annotations: annotationsOf(tool.annotations) } : {}),
-			execute: async (toolCallId, _params, signal) => {
+			execute: async (toolCallId, _params, signal, onUpdate) => {
 				const registration = this.#registered.get(name);
 				if (!registration || !this.#offers(registration)) {
 					return failure(`${tool.title ?? tool.name} is no longer available from ${owner}.`);
 				}
+				if (signal?.aborted) return failure("The tool call was cancelled.");
 				const result = await new Promise<ToolCallResult>((resolve) => {
 					this.#pending.set(toolCallId, { clientId: client.clientId, resolve });
 					signal?.addEventListener("abort", () => this.#fail(toolCallId, "The tool call was cancelled."), {
 						once: true,
 					});
+					// The mapper releases the call to the client on this first update.
+					// Even an immediate reply now has a pending owner and resolver.
+					onUpdate?.({ content: [], details: undefined });
 				});
 				return piResult(result);
 			},
