@@ -123,6 +123,7 @@ describe("rebuilding a user-visible branch", () => {
 			outputTokens: 1,
 			cacheReadTokens: 0,
 			model: "served-model",
+			_meta: { cacheWriteTokens: 10 },
 		});
 	});
 

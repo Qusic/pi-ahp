@@ -15,6 +15,7 @@ export interface PiUsage {
 	readonly input?: number;
 	readonly output?: number;
 	readonly cacheRead?: number;
+	readonly cacheWrite?: number;
 }
 
 /** What one of pi's assistant messages used, and the model that answered. */
@@ -33,6 +34,10 @@ export function usageOf(message: {
 		...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
 		...(usage.cacheRead !== undefined ? { cacheReadTokens: usage.cacheRead } : {}),
 		...(model ? { model } : {}),
+		// The prompt pi sent is input + cache read + cache write, and with the
+		// output it is what pi counts against the context window. UsageInfo has
+		// no slot for cache writes, so a client could not total the context.
+		...(usage.cacheWrite ? { _meta: { cacheWriteTokens: usage.cacheWrite } } : {}),
 	};
 }
 

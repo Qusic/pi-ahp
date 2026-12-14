@@ -668,7 +668,7 @@ describe("event mapper — usage and schema", () => {
 		});
 	});
 
-	it("keeps only the latest call's standard usage and responding model", () => {
+	it("keeps only the latest call's usage, its cache writes and responding model", () => {
 		const { state } = runTurn([
 			pi.agentStart(),
 			pi.assistantStart(),
@@ -710,6 +710,7 @@ describe("event mapper — usage and schema", () => {
 			outputTokens: 49,
 			cacheReadTokens: 0,
 			model: "served-model",
+			_meta: { cacheWriteTokens: 2699 },
 		});
 	});
 
