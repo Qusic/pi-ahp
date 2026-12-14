@@ -233,7 +233,7 @@ async function startFixture(): Promise<Fixture> {
 	});
 	host.serve({
 		sessions: {
-			create: (params) => sessions.create(params),
+			create: (params, clientId) => sessions.create(params, clientId),
 			dispose: (channel) => sessions.dispose(channel),
 		},
 	});
@@ -931,7 +931,7 @@ describe("chat driver — backend failure", () => {
 		);
 		host.serve({
 			sessions: {
-				create: (params) => sessions.create(params),
+				create: (params, clientId) => sessions.create(params, clientId),
 				dispose: (channel) => sessions.dispose(channel),
 			},
 		});

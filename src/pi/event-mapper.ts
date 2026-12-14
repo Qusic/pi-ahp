@@ -35,6 +35,7 @@ import {
 	ResponsePartKind,
 	type StateAction,
 	ToolCallConfirmationReason,
+	type ToolCallContributor,
 } from "@microsoft/agent-host-protocol";
 import {
 	COMPACTING_ACTIVITY,
@@ -91,6 +92,10 @@ export interface TurnMapperOptions {
 	readonly workingDirectory?: string;
 	/** The pending entry an injected user message delivers, if any; its turn then starts from that entry. */
 	readonly takeSteering?: () => PendingMessage | undefined;
+	/** The client that runs a tool, when an active client provides it. */
+	readonly contributorFor?: (toolName: string) => ToolCallContributor | undefined;
+	/** Whether the owning client already reported a call's result. */
+	readonly completedByClient?: (toolCallId: string) => boolean;
 }
 
 /** One assistant message as it streams. Its content indices start again at 0. */
@@ -114,6 +119,8 @@ interface TurnInFlight {
 	reasoning: ReasoningRun | undefined;
 	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
 	readonly liveToolCalls: Map<string, string>;
+	/** Calls an active client runs: the client reports their progress and result, not pi. */
+	readonly clientToolCalls: Set<string>;
 	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
 	result: TurnResult;
 }
@@ -130,6 +137,7 @@ function turnInFlight(id: string, startedAt: number): TurnInFlight {
 		message: messageInFlight(),
 		reasoning: undefined,
 		liveToolCalls: new Map(),
+		clientToolCalls: new Set(),
 		result: { outcome: "complete" },
 	};
 }
@@ -470,6 +478,8 @@ export class TurnMapper {
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
 		const toolName = block.name ?? "tool";
+		const contributor = this.#options.contributorFor?.(toolName);
+		if (contributor) this.#turn.clientToolCalls.add(toolCallId);
 		return [
 			...this.#endReasoning(),
 			{
@@ -478,6 +488,7 @@ export class TurnMapper {
 				toolCallId,
 				toolName,
 				displayName: toolName,
+				...(contributor ? { contributor } : {}),
 			},
 		];
 	}
@@ -542,7 +553,7 @@ export class TurnMapper {
 	}
 
 	#onToolUpdate(event: { toolCallId: string; partialResult?: unknown }): StateAction[] {
-		if (!this.#turn.liveToolCalls.has(event.toolCallId)) {
+		if (!this.#turn.liveToolCalls.has(event.toolCallId) || this.#turn.clientToolCalls.has(event.toolCallId)) {
 			return [];
 		}
 		const content = toolResultContent(event.partialResult);
@@ -564,6 +575,11 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.liveToolCalls.delete(event.toolCallId);
+		// A client tool's result is reported by its client, once. The host reports
+		// it only when the call ended without one, such as when the client left.
+		if (this.#turn.clientToolCalls.delete(event.toolCallId) && this.#options.completedByClient?.(event.toolCallId)) {
+			return [];
+		}
 		const result = toolCallResult(finished, event.result, event.isError === true);
 		return [{ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId: event.toolCallId, result }];
 	}

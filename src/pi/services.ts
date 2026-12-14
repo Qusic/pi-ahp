@@ -7,6 +7,7 @@ import {
 	createMcpExtension,
 	createToolSearchExtension,
 	DefaultResourceLoader,
+	type ExtensionFactory,
 	getAgentDir,
 	type InlineExtension,
 	SettingsManager,
@@ -27,11 +28,21 @@ const BUILT_IN_EXTENSIONS: InlineExtension[] = [
 ];
 
 /** Builds pi's services for `cwd`, logging its diagnostics and, as its CLI does, extensions that failed to load. */
-export async function createPiServices(cwd: string, log?: (message: string) => void): Promise<AgentSessionServices> {
+export async function createPiServices(
+	cwd: string,
+	log?: (message: string) => void,
+	/** Extensions only this session runs, such as the one that registers its clients' tools. */
+	sessionExtensions: readonly { readonly name: string; readonly factory: ExtensionFactory }[] = [],
+): Promise<AgentSessionServices> {
 	const services = await createAgentSessionServices({
 		cwd,
 		settingsManager: settingsFor(cwd),
-		resourceLoaderOptions: { extensionFactories: BUILT_IN_EXTENSIONS },
+		resourceLoaderOptions: {
+			extensionFactories: [
+				...BUILT_IN_EXTENSIONS,
+				...sessionExtensions.map(({ name, factory }) => ({ name, factory, hidden: true })),
+			],
+		},
 	});
 	for (const { type, message } of services.diagnostics) log?.(`${type}: ${message}`);
 	const extensions = services.resourceLoader.getExtensions();

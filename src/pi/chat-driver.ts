@@ -39,6 +39,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import type { AhpHost } from "../core/host.ts";
+import type { ClientTools } from "./client-tools.ts";
 import { type CompactCommand, parseCompact } from "./compact-command.ts";
 import type { PiResources } from "./customizations.ts";
 import { TurnMapper } from "./event-mapper.ts";
@@ -101,6 +102,8 @@ export interface ChatDriverOptions {
 	readonly chatChannel: URI;
 	readonly backend: PiBackend;
 	readonly workingDirectory?: string;
+	/** Tells the turn which tool calls an active client runs. */
+	readonly clientTools?: ClientTools;
 	/** Reports a name already recorded by pi, even when no turn is active. */
 	readonly onSessionNameChanged?: (name: string | undefined) => void;
 	/** Called with a turn id once that turn has finished, to anchor truncation. */
@@ -128,6 +131,7 @@ export class ChatDriver {
 	readonly #backend: PiBackend;
 	/** Used to render tool paths relative to the workspace in activity strings. */
 	readonly #workingDirectory: string | undefined;
+	readonly #clientTools: ClientTools | undefined;
 	readonly #recordTurnAnchor: ((turnId: string) => void) | undefined;
 	readonly #log: ((message: string) => void) | undefined;
 	readonly #unsubscribe: () => void;
@@ -159,6 +163,7 @@ export class ChatDriver {
 		this.#chatChannel = options.chatChannel;
 		this.#backend = options.backend;
 		this.#workingDirectory = options.workingDirectory;
+		this.#clientTools = options.clientTools;
 		this.#recordTurnAnchor = options.recordTurnAnchor;
 		this.#log = options.log;
 		this.#unsubscribe = options.backend.subscribe((event) => {
@@ -329,6 +334,12 @@ export class ChatDriver {
 			mapper: new TurnMapper(turnId, Date.now(), {
 				...(this.#workingDirectory ? { workingDirectory: this.#workingDirectory } : {}),
 				takeSteering: () => this.#takeInjectedSteering(),
+				...(this.#clientTools
+					? {
+							contributorFor: (name: string) => this.#clientTools?.contributorFor(name),
+							completedByClient: (id: string) => this.#clientTools?.takeClientCompletion(id) ?? false,
+						}
+					: {}),
 			}),
 			compact: parseCompact(message.text),
 			abort: new AbortController(),

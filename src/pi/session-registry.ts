@@ -24,6 +24,7 @@ import {
 	type ModelSelection,
 	PendingMessageKind,
 	ResponsePartKind,
+	type SessionActiveClient,
 	type SessionState,
 	SessionStatus,
 	type SessionSummary,
@@ -39,6 +40,7 @@ import type { AhpHost, ChatTruncationRouter, SessionMetadataActionRouter } from 
 import { fileUriToPath } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import { ChatDriver, type PiBackend } from "./chat-driver.ts";
+import { ClientTools } from "./client-tools.ts";
 import { customizationsOf } from "./customizations.ts";
 import { messageRejectionReason } from "./message-input.ts";
 import type { MetadataStore } from "./metadata-store.ts";
@@ -71,6 +73,8 @@ export interface LiveSession {
 	 * leaf pointer as live turns complete.
 	 */
 	readonly turnAnchors: Map<string, string>;
+	/** Tools the session's active clients provide, and the calls waiting on them. */
+	readonly clientTools: ClientTools;
 }
 
 /** Creates the agent backend for a session. Absent in storage-only mode. */
@@ -78,9 +82,6 @@ export type BackendFactory = (session: LiveSession) => Promise<PiBackend> | PiBa
 
 function unsupportedClientActionReason(action: StateAction): string | undefined {
 	switch (action.type) {
-		case ActionType.SessionActiveClientSet:
-		case ActionType.SessionActiveClientRemoved:
-			return "This host does not accept active clients";
 		case ActionType.SessionWorkingDirectorySet:
 		case ActionType.SessionWorkingDirectoryRemoved:
 		case ActionType.SessionWorkingDirectoryReplaced:
@@ -98,10 +99,8 @@ function unsupportedClientActionReason(action: StateAction): string | undefined 
 		case ActionType.ChatConfigChanged:
 			return "This chat has no mutable configuration";
 		case ActionType.ChatToolCallConfirmed:
-		case ActionType.ChatToolCallComplete:
 		case ActionType.ChatToolCallResultConfirmed:
-		case ActionType.ChatToolCallContentChanged:
-			return "This host does not support client tool execution or confirmation";
+			return "This host does not ask for tool confirmation";
 		case ActionType.ChatInputAnswerChanged:
 		case ActionType.ChatInputCompleted:
 			return "This host does not support interactive input requests";
@@ -110,6 +109,22 @@ function unsupportedClientActionReason(action: StateAction): string | undefined 
 		default:
 			return undefined;
 	}
+}
+
+/** Why an active-client entry cannot be accepted from `clientId`, if it cannot. */
+function activeClientRejectionReason(
+	client: SessionActiveClient | undefined,
+	clientId: string | undefined,
+): string | undefined {
+	if (typeof client?.clientId !== "string" || !Array.isArray(client.tools)) {
+		return "An active client requires a clientId and a tools array";
+	}
+	if (client.clientId !== clientId) return "A client can only set its own active-client entry";
+	// Customizations come from pi's own resources; client plugins are not loaded into pi.
+	if (client.customizations?.length) return "This host does not accept client customizations";
+	return client.tools.every((tool) => typeof tool?.name === "string" && tool.name.length > 0)
+		? undefined
+		: "Every client tool requires a name";
 }
 
 interface SessionMetadataFlag {
@@ -150,6 +165,8 @@ export interface CreateSessionRequest {
 	readonly provider?: string;
 	/** Answers to the schema `resolveSessionConfig` returned. */
 	readonly config?: Readonly<Record<string, unknown>>;
+	/** The creating client claiming the active-client role, as with `session/activeClientSet`. */
+	readonly activeClient?: SessionActiveClient;
 }
 
 export interface SessionFileDeletionResult {
@@ -242,7 +259,12 @@ export class SessionRegistry {
 		});
 
 		this.#host.serve({ chatTruncationRouter: this.routeTruncationAction });
-		this.#host.addClientActionValidator((channel, action) => this.#validateClientAction(channel, action));
+		this.#host.addClientActionValidator((channel, action, clientId) =>
+			this.#validateClientAction(channel, action, clientId),
+		);
+		// A client tool call waits on the client that owns it, so leaving the
+		// session, by unsubscribing or disconnecting, ends that client's calls.
+		this.#host.onSubscriberCountChanged((channel) => this.#releaseDepartedClients(channel));
 		this.#host.addClientActionEffect((channel, action) => {
 			const flag = metadataFlag(action);
 			if (!flag) return;
@@ -379,11 +401,15 @@ export class SessionRegistry {
 	 * Returns as soon as the channel exists; readiness arrives later as a
 	 * `session/ready` action on that channel.
 	 */
-	create(request: CreateSessionRequest): void | Promise<void> {
+	create(request: CreateSessionRequest, clientId?: string): void | Promise<void> {
 		const uri = request.channel;
 		const sessionId = sessionIdFromUri(uri);
 		if (!sessionId) {
 			throw ProtocolError.invalidParams(`Not a session URI: ${uri}`);
+		}
+		if (request.activeClient) {
+			const invalid = activeClientRejectionReason(request.activeClient, clientId);
+			if (invalid) throw ProtocolError.invalidParams(invalid);
 		}
 		if (this.#disposals.has(sessionId) || this.#byChat.has(chatUri(sessionId)) || this.#host.store.has(uri)) {
 			throw ProtocolError.sessionAlreadyExists(uri);
@@ -410,7 +436,10 @@ export class SessionRegistry {
 		// pi withholds the session file until an assistant message exists; the
 		// manager still owns the target directory and in-memory entry tree now.
 		const sessionManager = this.#options.createSessionManager(workingDirectory, sessionId);
-		this.#host.store.create(uri, initialSessionState(PI_PROVIDER, title, workingDirectory));
+		this.#host.store.create(uri, {
+			...initialSessionState(PI_PROVIDER, title, workingDirectory),
+			...(request.activeClient ? { activeClients: [request.activeClient] } : {}),
+		});
 		const chatChannel = installDefaultChat(this.#host, uri, sessionId, title, this.#options.defaultSelection?.());
 
 		const session: LiveSession = {
@@ -421,7 +450,9 @@ export class SessionRegistry {
 			chatChannel,
 			createdAt,
 			turnAnchors: new Map(),
+			clientTools: new ClientTools(),
 		};
+		if (request.activeClient) session.clientTools.setClients([request.activeClient]);
 		this.#track(session);
 		this.#notifySessionAvailableToAll(session);
 
@@ -444,7 +475,7 @@ export class SessionRegistry {
 	 * attached on the first action that needs one.
 	 */
 	adopt(
-		session: Omit<LiveSession, "driver" | "attaching" | "turnAnchors"> & {
+		session: Omit<LiveSession, "driver" | "attaching" | "turnAnchors" | "clientTools"> & {
 			turnAnchors?: Map<string, string>;
 		},
 	): LiveSession {
@@ -452,7 +483,11 @@ export class SessionRegistry {
 		if (existing) {
 			return existing;
 		}
-		const adopted: LiveSession = { ...session, turnAnchors: session.turnAnchors ?? new Map() };
+		const adopted: LiveSession = {
+			...session,
+			turnAnchors: session.turnAnchors ?? new Map(),
+			clientTools: new ClientTools(),
+		};
 		this.#track(adopted);
 		this.#notifySessionAvailableToAll(adopted);
 		this.#summaryBaselines.set(adopted.uri, this.#summaryOf(adopted));
@@ -507,6 +542,7 @@ export class SessionRegistry {
 
 		try {
 			if (session) {
+				session.clientTools.failAll("The session was disposed.");
 				const driver = session.driver;
 				if (driver) {
 					await driver.quiesce();
@@ -622,6 +658,7 @@ export class SessionRegistry {
 				chatChannel: session.chatChannel,
 				backend,
 				workingDirectory: session.workingDirectory,
+				clientTools: session.clientTools,
 				onSessionNameChanged: (name) => {
 					if (this.#isTracked(session)) this.#publishTitle(session, name ?? this.#unnamedTitle(session));
 				},
@@ -684,7 +721,7 @@ export class SessionRegistry {
 
 	// ── Client actions ──────────────────────────────────────────────────────
 
-	#validateClientAction(channel: URI, action: StateAction): string | undefined {
+	#validateClientAction(channel: URI, action: StateAction, clientId?: string): string | undefined {
 		const session = this.#sessions.get(channel) ?? this.#byChat.get(channel);
 		if (this.isDisposing(channel) || (session && this.#disposals.has(session.sessionId))) {
 			return "This session is being disposed";
@@ -697,6 +734,20 @@ export class SessionRegistry {
 
 		const chat = this.#host.store.get(channel) as ChatState | undefined;
 		switch (action.type) {
+			case ActionType.SessionActiveClientSet:
+				return activeClientRejectionReason(action.activeClient, clientId);
+			case ActionType.SessionActiveClientRemoved:
+				return action.clientId === clientId ? undefined : "A client can only remove itself";
+			case ActionType.ChatToolCallComplete:
+			case ActionType.ChatToolCallContentChanged: {
+				const owner = session?.clientTools.ownerOf(action.toolCallId);
+				if (!owner) return "No client tool call is waiting with that id";
+				if (owner !== clientId) return "Only the client that owns this tool call can report on it";
+				if (action.type === ActionType.ChatToolCallComplete && typeof action.result?.success !== "boolean") {
+					return "A tool call result requires success";
+				}
+				return undefined;
+			}
 			case ActionType.SessionTitleChanged:
 				return typeof action.title === "string" ? undefined : "A session title must be a string";
 			case ActionType.SessionIsArchivedChanged:
@@ -804,6 +855,12 @@ export class SessionRegistry {
 		if (!session) return;
 		// Truncation already navigated pi before its client action was committed.
 		if (action.type === ActionType.ChatTruncated) return;
+		// A client reporting on its own tool: the call in pi is waiting for this.
+		if (action.type === ActionType.ChatToolCallComplete) {
+			session.clientTools.complete(action.toolCallId, action.result);
+			return;
+		}
+		if (action.type === ActionType.ChatToolCallContentChanged) return;
 		if (!session.driver) {
 			await this.#attachBackend(session);
 		}
@@ -831,7 +888,36 @@ export class SessionRegistry {
 		session.driver?.handleClientAction(channel, action);
 	}
 
+	/**
+	 * Drops active clients that no longer subscribe to their session.
+	 *
+	 * The protocol leaves the grace period to the host. This host has no reconnect
+	 * grace: a client that drops and comes back joins again with
+	 * `session/activeClientSet`, and a call it was running has already failed
+	 * rather than leaving the model waiting on it.
+	 */
+	#releaseDepartedClients(channel: URI): void {
+		const session = this.#sessions.get(channel);
+		const state = session ? (this.#host.store.get(channel) as SessionState | undefined) : undefined;
+		if (!session || !state?.activeClients.length) return;
+		const subscribed = new Set(this.#host.subscribedClients(channel));
+		for (const client of state.activeClients) {
+			if (subscribed.has(client.clientId)) continue;
+			this.#host.dispatchServerAction(channel, {
+				type: ActionType.SessionActiveClientRemoved,
+				clientId: client.clientId,
+			});
+		}
+		const remaining = (this.#host.store.get(channel) as SessionState | undefined)?.activeClients ?? [];
+		session.clientTools.setClients(remaining);
+	}
+
 	#handleSessionAction(session: LiveSession, action: StateAction): void {
+		if (action.type === ActionType.SessionActiveClientSet || action.type === ActionType.SessionActiveClientRemoved) {
+			const state = this.#host.store.get(session.uri) as SessionState | undefined;
+			session.clientTools.setClients(state?.activeClients ?? []);
+			return;
+		}
 		if (action.type !== ActionType.SessionTitleChanged) {
 			return;
 		}
