@@ -205,7 +205,8 @@ export interface SessionCatalogue {
  * router stays agnostic of how sessions are actually backed.
  */
 export interface SessionLifecycleHandler {
-	create(params: CreateSessionParams): void | Promise<void>;
+	/** `clientId` is the creating client, which may claim the session's active-client role. */
+	create(params: CreateSessionParams, clientId: string): void | Promise<void>;
 	dispose(channel: URI): void | Promise<void>;
 }
 
@@ -469,7 +470,7 @@ export class AhpHost {
 				if (!this.#capabilities.sessions) {
 					throw ProtocolError.methodNotFound("createSession");
 				}
-				await this.#capabilities.sessions.create(request.params as CreateSessionParams);
+				await this.#capabilities.sessions.create(request.params as CreateSessionParams, connection.clientId);
 				return null;
 			}
 			case "disposeSession": {
@@ -948,6 +949,15 @@ export class AhpHost {
 				this.#log(`Could not send ${message.method} on ${channel}: ${String(error)}`);
 			}
 		}
+	}
+
+	/** The ids of the connected clients subscribed to a channel. */
+	subscribedClients(channel: URI): string[] {
+		const ids: string[] = [];
+		for (const connection of this.#connections) {
+			if (connection.clientId && connection.isSubscribed(channel)) ids.push(connection.clientId);
+		}
+		return ids;
 	}
 
 	/** How many connected clients are subscribed to a channel. */

@@ -1,0 +1,238 @@
+/**
+ * Tools an active client provides, run by that client.
+ *
+ * A client joins a session with `session/activeClientSet` and lists its tools.
+ * Each one becomes a pi tool named `<client>_<tool>` with the client's own
+ * description and input schema. When the model calls it, the turn shows the
+ * call with a client `contributor`, and the call waits until the owning client
+ * dispatches `chat/toolCallComplete` with the result.
+ *
+ * pi cannot unregister a tool, so a tool a client stops offering is
+ * re-registered as hidden: the model no longer sees it and a call to it fails.
+ *
+ * @see https://microsoft.github.io/agent-host-protocol/guide/customizations#client-provided-tools
+ */
+
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ToolDefinition as PiToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+	type SessionActiveClient,
+	type ToolCallContributor,
+	ToolCallContributorKind,
+	type ToolCallResult,
+	type ToolDefinition,
+	type ToolResultContent,
+	ToolResultContentType,
+} from "@microsoft/agent-host-protocol";
+
+/** What the model is told when a client is gone before its call returns. */
+export const CLIENT_LEFT_MESSAGE = "The client that provides this tool left the session before it finished.";
+
+/** A client tool name as pi shows it to the model: the client's id, then the tool's. */
+export function clientToolName(clientId: string, toolName: string): string {
+	// Model APIs accept letters, digits, `_` and `-`, up to 64 characters.
+	const safe = (value: string) => value.replace(/[^A-Za-z0-9_-]/gu, "_");
+	return `${safe(clientId)}_${safe(toolName)}`.slice(0, 64);
+}
+
+interface Registration {
+	readonly clientId: string;
+	readonly tool: ToolDefinition;
+	readonly definition: PiToolDefinition;
+}
+
+interface PendingCall {
+	readonly clientId: string;
+	readonly resolve: (result: ToolCallResult) => void;
+}
+
+/**
+ * One session's client tools.
+ *
+ * The session registry hands it the session's active clients, and the chat
+ * driver routes each client's `chat/toolCallComplete` to it.
+ */
+export class ClientTools {
+	#pi: ExtensionAPI | undefined;
+	readonly #registered = new Map<string, Registration>();
+	readonly #pending = new Map<string, PendingCall>();
+	/** Calls their client completed itself, so the host does not report them again. */
+	readonly #completedByClient = new Set<string>();
+	#clients: readonly SessionActiveClient[] = [];
+
+	/** The pi extension that registers the tools. Inline, so it loads with the session's own extensions. */
+	readonly extension = (pi: ExtensionAPI): void => {
+		// A restarted agent is a new pi session that has none of the tools yet.
+		this.#pi = pi;
+		this.#registered.clear();
+		// Clients may have joined while the agent was starting.
+		pi.on("session_start", () => this.#sync());
+	};
+
+	/** The client that owns a pi tool name, if it is a client tool. */
+	contributorFor(toolName: string): ToolCallContributor | undefined {
+		const registration = this.#registered.get(toolName);
+		if (!registration || !this.#offers(registration)) return undefined;
+		return { kind: ToolCallContributorKind.Client, clientId: registration.clientId };
+	}
+
+	/** Replaces the session's active clients, adding, updating and withdrawing tools to match. */
+	setClients(clients: readonly SessionActiveClient[]): void {
+		this.#clients = clients;
+		// A client that left can no longer finish a call it was running.
+		for (const [toolCallId, call] of this.#pending) {
+			if (!clients.some((client) => client.clientId === call.clientId)) this.#fail(toolCallId, CLIENT_LEFT_MESSAGE);
+		}
+		this.#sync();
+	}
+
+	/** The client running `toolCallId`, while the call waits for its result. */
+	ownerOf(toolCallId: string): string | undefined {
+		return this.#pending.get(toolCallId)?.clientId;
+	}
+
+	/** Delivers the result the owning client dispatched. */
+	complete(toolCallId: string, result: ToolCallResult): void {
+		if (this.#settle(toolCallId, result)) this.#completedByClient.add(toolCallId);
+	}
+
+	/**
+	 * Whether the client already reported this call's result, which the protocol
+	 * accepts once. A call that failed because its client left is the host's to
+	 * report. Asking forgets the call.
+	 */
+	takeClientCompletion(toolCallId: string): boolean {
+		return this.#completedByClient.delete(toolCallId);
+	}
+
+	#settle(toolCallId: string, result: ToolCallResult): boolean {
+		const call = this.#pending.get(toolCallId);
+		if (!call) return false;
+		this.#pending.delete(toolCallId);
+		call.resolve(result);
+		return true;
+	}
+
+	/** Ends every waiting call, for example when the session is disposed. */
+	failAll(message: string): void {
+		for (const toolCallId of [...this.#pending.keys()]) this.#fail(toolCallId, message);
+	}
+
+	#fail(toolCallId: string, message: string): void {
+		this.#settle(toolCallId, { success: false, pastTenseMessage: message, error: { message } });
+	}
+
+	#offers(registration: Registration): boolean {
+		return this.#clients.some(
+			(client) =>
+				client.clientId === registration.clientId && client.tools.some((tool) => tool.name === registration.tool.name),
+		);
+	}
+
+	#sync(): void {
+		const pi = this.#pi;
+		if (!pi) return;
+		const offered = new Set<string>();
+		for (const client of this.#clients) {
+			for (const tool of client.tools) {
+				const name = clientToolName(client.clientId, tool.name);
+				offered.add(name);
+				const previous = this.#registered.get(name);
+				if (
+					previous &&
+					previous.clientId === client.clientId &&
+					sameTool(previous.tool, tool) &&
+					previous.definition.exposure !== "hidden"
+				) {
+					continue;
+				}
+				const definition = this.#definition(name, client, tool);
+				this.#registered.set(name, { clientId: client.clientId, tool, definition });
+				pi.registerTool(definition);
+			}
+		}
+		for (const [name, registration] of this.#registered) {
+			if (offered.has(name) || registration.definition.exposure === "hidden") continue;
+			const hidden = { ...registration.definition, exposure: "hidden" as const };
+			this.#registered.set(name, { ...registration, definition: hidden });
+			pi.registerTool(hidden);
+		}
+	}
+
+	#definition(name: string, client: SessionActiveClient, tool: ToolDefinition): PiToolDefinition {
+		const owner = client.displayName ?? client.clientId;
+		return {
+			name,
+			label: tool.title ?? tool.name,
+			description: tool.description?.trim() || `${tool.title ?? tool.name}, provided by ${owner}`,
+			parameters: (tool.inputSchema ?? { type: "object", properties: {} }) as never,
+			...(tool.annotations ? { annotations: annotationsOf(tool.annotations) } : {}),
+			execute: async (toolCallId, _params, signal) => {
+				const registration = this.#registered.get(name);
+				if (!registration || !this.#offers(registration)) {
+					return failure(`${tool.title ?? tool.name} is no longer available from ${owner}.`);
+				}
+				const result = await new Promise<ToolCallResult>((resolve) => {
+					this.#pending.set(toolCallId, { clientId: client.clientId, resolve });
+					signal?.addEventListener("abort", () => this.#fail(toolCallId, "The tool call was cancelled."), {
+						once: true,
+					});
+				});
+				return piResult(result);
+			},
+		};
+	}
+}
+
+function sameTool(left: ToolDefinition, right: ToolDefinition): boolean {
+	return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function annotationsOf(annotations: NonNullable<ToolDefinition["annotations"]>) {
+	const hints: Record<string, boolean> = {};
+	for (const key of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const) {
+		if (typeof annotations[key] === "boolean") hints[key] = annotations[key];
+	}
+	return hints;
+}
+
+function failure(message: string) {
+	return { content: [{ type: "text" as const, text: message }], details: undefined, isError: true };
+}
+
+/** A client's result as pi gives it to the model. */
+function piResult(result: ToolCallResult) {
+	const content: (TextContent | ImageContent)[] = [];
+	for (const block of result.content ?? []) content.push(...piContent(block));
+	if (content.length === 0) {
+		const text = result.success
+			? textOf(result.pastTenseMessage)
+			: (result.error?.message ?? textOf(result.pastTenseMessage));
+		content.push({ type: "text", text });
+	}
+	return {
+		content,
+		details: undefined,
+		...(result.structuredContent ? { structuredContent: result.structuredContent as never } : {}),
+		...(result.success ? {} : { isError: true }),
+	};
+}
+
+function piContent(block: ToolResultContent): (TextContent | ImageContent)[] {
+	switch (block.type) {
+		case ToolResultContentType.Text:
+			return [{ type: "text", text: block.text }];
+		case ToolResultContentType.EmbeddedResource:
+			return block.contentType.startsWith("image/")
+				? [{ type: "image", data: block.data, mimeType: block.contentType }]
+				: [{ type: "text", text: `[${block.contentType} attachment, not shown]` }];
+		case ToolResultContentType.Resource:
+			return [{ type: "text", text: block.uri }];
+		default:
+			return [];
+	}
+}
+
+function textOf(value: string | { markdown: string }): string {
+	return typeof value === "string" ? value : value.markdown;
+}

@@ -112,7 +112,7 @@ export async function startHarness(
 				adopt: (session) => void registry.adopt(session),
 			}),
 			sessions: {
-				create: (params) => registry.create(params),
+				create: (params, clientId) => registry.create(params, clientId),
 				dispose: (channel) => registry.dispose(channel),
 			},
 		});
