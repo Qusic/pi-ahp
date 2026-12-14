@@ -13,6 +13,7 @@
  * @see https://microsoft.github.io/agent-host-protocol/guide/customizations#client-provided-tools
  */
 
+import { createHash } from "node:crypto";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ToolDefinition as PiToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -32,7 +33,12 @@ export const CLIENT_LEFT_MESSAGE = "The client that provides this tool left the 
 export function clientToolName(clientId: string, toolName: string): string {
 	// Model APIs accept letters, digits, `_` and `-`, up to 64 characters.
 	const safe = (value: string) => value.replace(/[^A-Za-z0-9_-]/gu, "_");
-	return `${safe(clientId)}_${safe(toolName)}`.slice(0, 64);
+	const name = `${safe(clientId)}_${safe(toolName)}`;
+	if (name.length <= 64) return name;
+	// Client ids are often long UUIDs. Keep the tool's name readable and stay
+	// distinct with a hash of the whole name instead of cutting it short.
+	const hash = createHash("sha256").update(`${clientId}\0${toolName}`).digest("hex").slice(0, 8);
+	return `${name.slice(0, 64 - hash.length - 1)}_${hash}`;
 }
 
 interface Registration {
