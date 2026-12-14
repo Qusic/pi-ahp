@@ -336,7 +336,7 @@ export class ChatDriver {
 				takeSteering: () => this.#takeInjectedSteering(),
 				...(this.#clientTools
 					? {
-							contributorFor: (name: string) => this.#clientTools?.contributorFor(name),
+							clientCall: (name: string) => this.#clientTools?.clientCall(name),
 							completedByClient: (id: string) => this.#clientTools?.takeClientCompletion(id) ?? false,
 						}
 					: {}),

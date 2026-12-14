@@ -75,11 +75,24 @@ export class ClientTools {
 		pi.on("session_start", () => this.#sync());
 	};
 
-	/** The client that owns a pi tool name, if it is a client tool. */
-	contributorFor(toolName: string): ToolCallContributor | undefined {
+	/**
+	 * How a call to a pi tool appears in the chat, if it is a client tool: the
+	 * owning client, and the tool's own name, which is how the client recognises
+	 * the call. pi's name for it carries the client prefix.
+	 */
+	clientCall(
+		toolName: string,
+	):
+		| { readonly contributor: ToolCallContributor; readonly toolName: string; readonly displayName: string }
+		| undefined {
 		const registration = this.#registered.get(toolName);
 		if (!registration || !this.#offers(registration)) return undefined;
-		return { kind: ToolCallContributorKind.Client, clientId: registration.clientId };
+		const { tool } = registration;
+		return {
+			contributor: { kind: ToolCallContributorKind.Client, clientId: registration.clientId },
+			toolName: tool.name,
+			displayName: tool.title ?? tool.name,
+		};
 	}
 
 	/** Replaces the session's active clients, adding, updating and withdrawing tools to match. */
