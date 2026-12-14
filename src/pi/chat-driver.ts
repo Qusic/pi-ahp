@@ -359,6 +359,8 @@ export class ChatDriver {
 					if (input.text !== message.text || input.images?.length)
 						throw new Error("/compact only accepts text instructions");
 					await this.#backend.compact(run.compact.instructions);
+					// The compaction entry is now the leaf, so this turn can be truncated to.
+					this.#recordTurnAnchor?.(run.mapper.turnId);
 				} else {
 					// Pi can emit agent_settled before prompt() rejects; the Promise decides the final action.
 					await this.#backend.prompt(input.text, input.images, run.abort.signal);

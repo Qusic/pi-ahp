@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
@@ -18,11 +18,12 @@ import {
 	MessageKind,
 	SUPPORTED_PROTOCOL_VERSIONS,
 	type Turn,
+	TurnState,
 } from "@microsoft/agent-host-protocol";
 import { AhpClient } from "@microsoft/agent-host-protocol/client";
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 import { installRootChannel } from "../src/channels/root.ts";
-import { chatUri } from "../src/core/channels.ts";
+import { chatUri, sessionUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
@@ -30,7 +31,9 @@ import { PiSessionCatalogue } from "../src/pi/session-catalogue.ts";
 import { SessionHydrator } from "../src/pi/session-hydrator.ts";
 import { SessionRegistry } from "../src/pi/session-registry.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
+import { nextClientId, startHarness } from "./harness.ts";
 import { must } from "./support/assertions.ts";
+import { eventually } from "./support/async.ts";
 import { usePiEnvironment } from "./support/replay.ts";
 import { fixtureSessionDirectory } from "./support/session-files.ts";
 import { persistentSessionManagerFactory } from "./support/session-storage.ts";
@@ -197,6 +200,62 @@ describe("in-process pi navigation", () => {
 		} finally {
 			await backend?.dispose();
 		}
+	});
+
+	it("restores to the point right after a manual /compact", async (t) => {
+		const { workspace } = usePiEnvironment(t);
+		const faux = createFauxCore({});
+		faux.setResponses([
+			fauxAssistantMessage("x".repeat(4000)),
+			fauxAssistantMessage("y".repeat(4000)),
+			fauxAssistantMessage("Summary of the conversation so far."),
+			fauxAssistantMessage("after"),
+		]);
+		const harness = await startHarness({
+			sessions: true,
+			workingDirectory: workspace,
+			createBackend: async (session) => {
+				const backend = await InProcessPiBackend.create({
+					cwd: session.workingDirectory,
+					sessionManager: session.sessionManager,
+				});
+				backend.session.agent.streamFunction = faux.stream as never;
+				return backend;
+			},
+		});
+		t.after(() => harness.dispose());
+		const client = await harness.connect();
+		await client.initialize({ clientId: nextClientId(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS });
+		const id = randomUUID();
+		await client.request("createSession", { channel: sessionUri(id) });
+		const chat = chatUri(id);
+		await client.subscribe(chat);
+		const chatState = () => harness.host.store.get(chat) as ChatState;
+		const turn = async (turnId: string, text: string) => {
+			client.dispatch(chat, {
+				type: ActionType.ChatTurnStarted,
+				turnId,
+				startedAt: new Date().toISOString(),
+				message: { text, origin: { kind: MessageKind.User } },
+			});
+			await eventually(
+				`${turnId} to end`,
+				() => chatState().activeTurn === undefined && chatState().turns.some((done) => done.id === turnId),
+				{ timeoutMs: 10_000 },
+			);
+		};
+
+		await turn("first", "Tell me a long story.");
+		await turn("second", "Another one.");
+		await turn("compact", "/compact");
+		await turn("after", "And now?");
+
+		assert.equal(must(chatState().turns.find((done) => done.id === "compact")).state, TurnState.Complete);
+
+		const subscription = client.attachSubscription(chat);
+		client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: "compact" });
+		const echo = must((await subscription.next()).value);
+		assert.equal(echo.params.rejectionReason, undefined);
 	});
 });
 
