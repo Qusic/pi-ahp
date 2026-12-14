@@ -33,6 +33,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import { installDefaultChat, syncChatSummary } from "../channels/chat.ts";
+import { clientExecutionActions } from "../channels/client-executions.ts";
 import { notifySessionAdded, notifySessionRemoved, notifySessionSummaryChanged } from "../channels/root.ts";
 import { aggregateSessionChats, initialSessionState, sessionSummaryOf } from "../channels/session.ts";
 import { chatUri, ROOT_CHANNEL, sessionIdFromUri } from "../core/channels.ts";
@@ -239,6 +240,7 @@ export class SessionRegistry {
 			this.#keepFlagsInStep(channel, action);
 			const owner = this.#byChat.get(channel);
 			if (owner) {
+				this.#syncClientExecutions(owner);
 				if (action.type === ActionType.ChatTurnStarted) {
 					this.#applyFallbackTitle(owner);
 				}
@@ -1104,6 +1106,16 @@ export class SessionRegistry {
 		if (!this.#isTracked(session)) return false;
 		this.#publishSummary(session);
 		return true;
+	}
+
+	/** Lists the chat's running client tool calls in the session's `inputNeeded`, for clients that look there. */
+	#syncClientExecutions(session: LiveSession): void {
+		const actions = clientExecutionActions(
+			this.#host.store.get(session.uri) as SessionState | undefined,
+			session.chatChannel,
+			this.#host.store.get(session.chatChannel) as ChatState | undefined,
+		);
+		for (const action of actions) this.#host.dispatchServerAction(session.uri, action);
 	}
 
 	#notifyTurnResult(
