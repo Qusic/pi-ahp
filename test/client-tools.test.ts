@@ -73,7 +73,7 @@ interface Fixture {
 }
 
 /** A live host with a real pi backend whose model is scripted by `steps`. */
-async function start(t: TestContext, steps: FauxResponseStep[]): Promise<Fixture> {
+async function start(t: TestContext, steps: FauxResponseStep[], activeClientGraceMs = 30_000): Promise<Fixture> {
 	const { workspace } = usePiEnvironment(t);
 	const requests: Fixture["requests"] = [];
 	const faux = createFauxCore({});
@@ -91,6 +91,7 @@ async function start(t: TestContext, steps: FauxResponseStep[]): Promise<Fixture
 	const harness = await startHarness({
 		sessions: true,
 		workingDirectory: workspace,
+		activeClientGraceMs,
 		createBackend: async (session) => {
 			const backend = await InProcessPiBackend.create({
 				cwd: session.workingDirectory,
@@ -219,6 +220,59 @@ it("fails a waiting call when its client leaves the session", async (t) => {
 	const [call] = toolCalls(fixture);
 	assert.equal(call?.status, ToolCallStatus.Completed);
 	assert.match(call?.status === ToolCallStatus.Completed ? (call.error?.message ?? "") : "", /left the session/);
+	const result = fixture.requests[1]?.lastToolResult as { content: { text: string }[]; isError: boolean };
+	assert.equal(result?.isError, true);
+	assert.match(result?.content[0]?.text ?? "", /left the session/);
+});
+
+it("keeps a disconnected client's call running while it reconnects", async (t) => {
+	const fixture = await start(t, [callEcho, fauxAssistantMessage("Done after the reconnect.")]);
+	join(fixture);
+	await eventually("the client to be active", () => sessionState(fixture).activeClients.length === 1);
+	fixture.client.dispatch(fixture.chat, userTurnStarted("turn-1", "Use the echo tool", new Date().toISOString()));
+	await eventually("the call to run", () => toolCalls(fixture)[0]?.status === ToolCallStatus.Running);
+	const toolCallId = toolCalls(fixture)[0]?.toolCallId ?? "";
+
+	// The socket drops. The client keeps its place and its call keeps waiting.
+	await fixture.client.shutdown();
+	await eventually("the host to see the disconnect", () => !fixture.harness.host.isClientConnected(fixture.clientId));
+	assert.equal(sessionState(fixture).activeClients.length, 1);
+	assert.equal(toolCalls(fixture)[0]?.status, ToolCallStatus.Running);
+
+	// The same client reconnects, resubscribes and finishes the call.
+	const again = await fixture.harness.connect();
+	await again.reconnect({
+		clientId: fixture.clientId,
+		lastSeenServerSeq: 0,
+		subscriptions: [fixture.session, fixture.chat],
+	});
+	again.dispatch(fixture.chat, {
+		type: ActionType.ChatToolCallComplete,
+		turnId: "turn-1",
+		toolCallId,
+		result: {
+			success: true,
+			pastTenseMessage: "Echoed",
+			content: [{ type: ToolResultContentType.Text, text: "echo: hi" }],
+		},
+	});
+	await eventually("the turn to finish", () => !chatState(fixture).activeTurn);
+	const result = fixture.requests[1]?.lastToolResult as { content: unknown; isError: boolean };
+	assert.deepEqual([result?.content, result?.isError], [[{ type: "text", text: "echo: hi" }], false]);
+	assert.equal(sessionState(fixture).activeClients.length, 1);
+});
+
+it("fails a disconnected client's call once its grace period ends", async (t) => {
+	const fixture = await start(t, [callEcho, fauxAssistantMessage("The client did not come back.")], 50);
+	join(fixture);
+	await eventually("the client to be active", () => sessionState(fixture).activeClients.length === 1);
+	fixture.client.dispatch(fixture.chat, userTurnStarted("turn-1", "Use the echo tool", new Date().toISOString()));
+	await eventually("the call to run", () => toolCalls(fixture)[0]?.status === ToolCallStatus.Running);
+
+	await fixture.client.shutdown();
+	await eventually("the turn to finish", () => !chatState(fixture).activeTurn);
+
+	assert.deepEqual(sessionState(fixture).activeClients, []);
 	const result = fixture.requests[1]?.lastToolResult as { content: { text: string }[]; isError: boolean };
 	assert.equal(result?.isError, true);
 	assert.match(result?.content[0]?.text ?? "", /left the session/);

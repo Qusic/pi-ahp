@@ -191,6 +191,11 @@ export interface SessionRegistryOptions {
 	readonly deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 	/** Locates the file behind a session this host never ran. */
 	readonly findSessionFile?: (sessionId: string) => Promise<string | undefined>;
+	/**
+	 * How long an active client that disconnected keeps its place, and its
+	 * running tool calls, while it reconnects. VS Code's agent host uses 30 s.
+	 */
+	readonly activeClientGraceMs?: number;
 	readonly log?: (message: string) => void;
 }
 
@@ -221,6 +226,8 @@ export class SessionRegistry {
 	readonly #sessionAvailableListeners = new Set<SessionAvailableListener>();
 	readonly #sessionDeletionCommittedListeners = new Set<SessionDeletionCommittedListener>();
 	readonly #turnResultListeners = new Set<SessionTurnResultListener>();
+	/** Session channel and client id of disconnected active clients, against when their grace ends. */
+	readonly #graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	constructor(options: SessionRegistryOptions) {
 		this.#options = options;
@@ -543,6 +550,11 @@ export class SessionRegistry {
 
 		try {
 			if (session) {
+				for (const [key, timer] of this.#graceTimers) {
+					if (!key.startsWith(`${session.uri}\0`)) continue;
+					clearTimeout(timer);
+					this.#graceTimers.delete(key);
+				}
 				session.clientTools.failAll("The session was disposed.");
 				const driver = session.driver;
 				if (driver) {
@@ -892,25 +904,46 @@ export class SessionRegistry {
 	/**
 	 * Drops active clients that no longer subscribe to their session.
 	 *
-	 * The protocol leaves the grace period to the host. This host has no reconnect
-	 * grace: a client that drops and comes back joins again with
-	 * `session/activeClientSet`, and a call it was running has already failed
-	 * rather than leaving the model waiting on it.
+	 * A client that unsubscribed is removed at once. One whose connection dropped
+	 * keeps its place and its running tool calls for a grace period, as VS Code's
+	 * agent host does, so a client that reconnects with the same id and
+	 * resubscribes carries on. When the grace runs out it is removed, and its
+	 * waiting calls fail.
 	 */
 	#releaseDepartedClients(channel: URI): void {
 		const session = this.#sessions.get(channel);
 		const state = session ? (this.#host.store.get(channel) as SessionState | undefined) : undefined;
 		if (!session || !state?.activeClients.length) return;
 		const subscribed = new Set(this.#host.subscribedClients(channel));
+		const grace = this.#options.activeClientGraceMs ?? 30_000;
 		for (const client of state.activeClients) {
-			if (subscribed.has(client.clientId)) continue;
-			this.#host.dispatchServerAction(channel, {
-				type: ActionType.SessionActiveClientRemoved,
-				clientId: client.clientId,
-			});
+			const key = `${channel}\0${client.clientId}`;
+			if (subscribed.has(client.clientId)) {
+				clearTimeout(this.#graceTimers.get(key));
+				this.#graceTimers.delete(key);
+				continue;
+			}
+			if (grace > 0 && !this.#host.isClientConnected(client.clientId)) {
+				if (this.#graceTimers.has(key)) continue;
+				const timer = setTimeout(() => {
+					this.#graceTimers.delete(key);
+					if (!this.#host.subscribedClients(channel).includes(client.clientId)) {
+						this.#removeActiveClient(session, channel, client.clientId);
+					}
+				}, grace);
+				timer.unref?.();
+				this.#graceTimers.set(key, timer);
+				continue;
+			}
+			this.#removeActiveClient(session, channel, client.clientId);
 		}
-		const remaining = (this.#host.store.get(channel) as SessionState | undefined)?.activeClients ?? [];
-		session.clientTools.setClients(remaining);
+	}
+
+	#removeActiveClient(session: LiveSession, channel: URI, clientId: string): void {
+		const state = this.#host.store.get(channel) as SessionState | undefined;
+		if (!state?.activeClients.some((client) => client.clientId === clientId)) return;
+		this.#host.dispatchServerAction(channel, { type: ActionType.SessionActiveClientRemoved, clientId });
+		session.clientTools.setClients((this.#host.store.get(channel) as SessionState | undefined)?.activeClients ?? []);
 	}
 
 	#handleSessionAction(session: LiveSession, action: StateAction): void {

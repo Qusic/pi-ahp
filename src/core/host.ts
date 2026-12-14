@@ -951,6 +951,12 @@ export class AhpHost {
 		}
 	}
 
+	/** Whether a client with this id has a live connection. */
+	isClientConnected(clientId: string): boolean {
+		for (const connection of this.#connections) if (connection.clientId === clientId) return true;
+		return false;
+	}
+
 	/** The ids of the connected clients subscribed to a channel. */
 	subscribedClients(channel: URI): string[] {
 		const ids: string[] = [];
