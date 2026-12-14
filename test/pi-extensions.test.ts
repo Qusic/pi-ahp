@@ -60,6 +60,29 @@ it("logs pi's diagnostics and extension errors", async (t) => {
 	assert.equal(logged[2], `error: ${join(extensions, "failing.js")} in session_start: cannot start`);
 });
 
+it("lists the commands pi's extensions registered, for the slash command menu", async (t) => {
+	const { agentDir, workspace } = usePiEnvironment(t);
+	const extensions = join(agentDir, "extensions");
+	mkdirSync(extensions);
+	const file = join(extensions, "rename.js");
+	writeFileSync(
+		file,
+		`export default function (pi) { pi.registerCommand("rename", { description: "Set the session name", handler: async () => {} }); }`,
+	);
+
+	const backend = await InProcessPiBackend.create({
+		cwd: workspace,
+		sessionManager: SessionManager.inMemory(workspace),
+	});
+	try {
+		await backend.start();
+		const rename = backend.extensionCommands().find((command) => command.name === "rename");
+		assert.deepEqual(rename, { name: "rename", description: "Set the session name", path: file });
+	} finally {
+		await backend.dispose();
+	}
+});
+
 it("loads pi's built-in codemode and tool_search", async (t) => {
 	const { workspace } = usePiEnvironment(t);
 

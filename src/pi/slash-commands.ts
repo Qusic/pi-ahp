@@ -4,7 +4,7 @@
  * AHP leaves the text that runs a customization to the host: a client asks
  * for completions after `/` and inserts what comes back. pi runs a skill as
  * `/skill:<name>` and a prompt template as `/<name>`, and only when the command
- * opens the message.
+ * opens the message. An extension's commands run the same way, as `/<name>`.
  */
 
 import {
@@ -13,6 +13,7 @@ import {
 	CustomizationType,
 	MessageAttachmentKind,
 } from "@microsoft/agent-host-protocol";
+import { pathToFileUri } from "../core/uri.ts";
 
 /** The character that opens a slash command. */
 export const SLASH_TRIGGER = "/";
@@ -42,10 +43,27 @@ export function findSlashCommand(text: string, offset: number): SlashToken | und
 }
 
 /**
- * The skills and prompt templates pi can run whose command or name starts with
- * what was typed, each inserted as its command and attached as its chip.
+ * A command a pi extension registered. AHP has no customization for extensions,
+ * so these come from the running agent rather than from the session's list.
  */
-export function slashCommandItems(customizations: readonly Customization[], token: SlashToken): CompletionItem[] {
+export interface ExtensionCommand {
+	/** What pi runs it as, without the `/`. */
+	readonly name: string;
+	readonly description?: string;
+	/** The extension's file, which the chip points to. */
+	readonly path: string;
+}
+
+/**
+ * The skills, prompt templates and extension commands pi can run whose command
+ * or name starts with what was typed, each inserted as its command and attached
+ * as its chip.
+ */
+export function slashCommandItems(
+	customizations: readonly Customization[],
+	token: SlashToken,
+	extensionCommands: readonly ExtensionCommand[] = [],
+): CompletionItem[] {
 	const query = token.query.toLowerCase();
 	const items: CompletionItem[] = [];
 	for (const child of customizations.flatMap((container) => container.children ?? [])) {
@@ -64,6 +82,26 @@ export function slashCommandItems(customizations: readonly Customization[], toke
 				displayKind: SLASH_COMMAND_DISPLAY_KIND,
 				uri: child.uri,
 				_meta: { ...(child.description ? { description: child.description } : {}), ...child._meta },
+			},
+		});
+	}
+	const taken = new Set(items.map((item) => item.insertText));
+	for (const command of extensionCommands) {
+		if (/\s/u.test(command.name) || !command.name.toLowerCase().startsWith(query)) continue;
+		const insertText = `${SLASH_TRIGGER}${command.name} `;
+		// pi runs a skill or template before an extension command of the same name.
+		if (taken.has(insertText)) continue;
+		taken.add(insertText);
+		items.push({
+			insertText,
+			rangeStart: 0,
+			rangeEnd: token.end,
+			attachment: {
+				type: MessageAttachmentKind.Resource,
+				label: `${SLASH_TRIGGER}${command.name}`,
+				displayKind: SLASH_COMMAND_DISPLAY_KIND,
+				uri: pathToFileUri(command.path),
+				_meta: command.description ? { description: command.description } : {},
 			},
 		});
 	}

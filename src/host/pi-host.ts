@@ -185,6 +185,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 				const session = sessions.getByChat(chat);
 				return session && (host.store.get(session.uri) as SessionState | undefined)?.customizations;
 			},
+			extensionCommandsFor: (chat) => sessions.getByChat(chat)?.driver?.extensionCommands(),
 		}),
 		turnPaging: {
 			async fetchTurns(params) {

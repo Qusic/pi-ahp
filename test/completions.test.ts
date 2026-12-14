@@ -238,6 +238,10 @@ describe("completions over the wire", () => {
 			completions: new CompletionService({
 				workingDirectoryFor: (channel) => (channel === CHAT ? workspace : undefined),
 				customizationsFor: (channel) => (channel === CHAT ? COMMANDS : undefined),
+				extensionCommandsFor: (channel) =>
+					channel === CHAT
+						? [{ name: "rename", description: "Set the session name", path: "/ext/rename.ts" }]
+						: undefined,
 			}),
 		});
 
@@ -280,6 +284,18 @@ describe("completions over the wire", () => {
 		);
 		assertValid("commands", "CompletionsResult", mention);
 		assertValid("commands", "CompletionsResult", command);
+
+		const extension = await client.request("completions", {
+			kind: CompletionItemKind.UserMessage,
+			channel: CHAT,
+			text: "/ren",
+			offset: 4,
+		});
+		assert.deepEqual(
+			extension.items.map((item) => item.insertText),
+			["/rename "],
+		);
+		assertValid("commands", "CompletionsResult", extension);
 	});
 
 	it("rejects non-chat completion targets", async () => {

@@ -23,6 +23,7 @@ import type { PiResources } from "./customizations.ts";
 import { prepareImagesForPi } from "./image-input.ts";
 import { findModelBySelectionId, modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { createPiServices } from "./services.ts";
+import type { ExtensionCommand } from "./slash-commands.ts";
 
 export interface InProcessBackendOptions {
 	readonly cwd: string;
@@ -154,6 +155,14 @@ export class InProcessPiBackend implements PiBackend {
 	resources(): PiResources {
 		const loader = this.#session.resourceLoader;
 		return { skills: loader.getSkills().skills, prompts: loader.getPrompts().prompts };
+	}
+
+	extensionCommands(): ExtensionCommand[] {
+		return this.#session.extensionRunner.getRegisteredCommands().map((command) => ({
+			name: command.invocationName,
+			...(command.description ? { description: command.description } : {}),
+			path: command.sourceInfo.path,
+		}));
 	}
 
 	/**
