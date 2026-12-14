@@ -92,8 +92,12 @@ export interface TurnMapperOptions {
 	readonly workingDirectory?: string;
 	/** The pending entry an injected user message delivers, if any; its turn then starts from that entry. */
 	readonly takeSteering?: () => PendingMessage | undefined;
-	/** The client that runs a tool, when an active client provides it. */
-	readonly contributorFor?: (toolName: string) => ToolCallContributor | undefined;
+	/** The client that runs a tool, when an active client provides it, and the tool's own name. */
+	readonly clientCall?: (
+		toolName: string,
+	) =>
+		| { readonly contributor: ToolCallContributor; readonly toolName: string; readonly displayName: string }
+		| undefined;
 	/** Whether the owning client already reported a call's result. */
 	readonly completedByClient?: (toolCallId: string) => boolean;
 }
@@ -477,18 +481,18 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
-		const toolName = block.name ?? "tool";
-		const contributor = this.#options.contributorFor?.(toolName);
-		if (contributor) this.#turn.clientToolCalls.add(toolCallId);
+		const piName = block.name ?? "tool";
+		const client = this.#options.clientCall?.(piName);
+		if (client) this.#turn.clientToolCalls.add(toolCallId);
 		return [
 			...this.#endReasoning(),
 			{
 				type: ActionType.ChatToolCallStart,
 				turnId: this.turnId,
 				toolCallId,
-				toolName,
-				displayName: toolName,
-				...(contributor ? { contributor } : {}),
+				toolName: client?.toolName ?? piName,
+				displayName: client?.displayName ?? piName,
+				...(client ? { contributor: client.contributor } : {}),
 			},
 		];
 	}
@@ -534,11 +538,16 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
-		const { invocationMessage, toolInput, finished } = toolCallDescription(
+		const described = toolCallDescription(
 			delta.toolCall?.name ?? "tool",
 			delta.toolCall?.arguments,
 			this.#options.workingDirectory,
 		);
+		const { invocationMessage, finished } = described;
+		// The client running a client tool reads its arguments from `toolInput`, as JSON.
+		const toolInput = this.#turn.clientToolCalls.has(toolCallId)
+			? JSON.stringify(delta.toolCall?.arguments ?? {})
+			: described.toolInput;
 		this.#turn.liveToolCalls.set(toolCallId, finished);
 		return [
 			{

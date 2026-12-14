@@ -157,7 +157,10 @@ it("runs a client's tool on that client and gives the model its result", async (
 	await eventually("the model to call the client tool", () => toolCalls(fixture)[0]?.status === ToolCallStatus.Running);
 	const [call] = toolCalls(fixture);
 	assert.deepEqual(call?.contributor, { kind: ToolCallContributorKind.Client, clientId: fixture.clientId });
-	assert.equal(call?.toolName, clientToolName(fixture.clientId, "echo"));
+	// The client recognises the call by its own tool name; pi's name carries the client prefix.
+	assert.equal(call?.toolName, "echo");
+	assert.equal(call?.displayName, "Echo");
+	assert.deepEqual(JSON.parse(String(call?.status === ToolCallStatus.Running ? call.toolInput : "")), { text: "hi" });
 	assert.ok(fixture.requests[0]?.tools.includes(clientToolName(fixture.clientId, "echo")));
 
 	fixture.client.dispatch(fixture.chat, {
