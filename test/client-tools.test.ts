@@ -20,7 +20,9 @@ import {
 	type ChatState,
 	CustomizationType,
 	ResponsePartKind,
+	SessionInputRequestKind,
 	type SessionState,
+	SessionStatus,
 	type StateAction,
 	SUPPORTED_PROTOCOL_VERSIONS,
 	ToolCallContributorKind,
@@ -29,6 +31,7 @@ import {
 	ToolResultContentType,
 } from "@microsoft/agent-host-protocol";
 import type { AhpClient } from "@microsoft/agent-host-protocol/client";
+import { clientExecutionId } from "../src/channels/client-executions.ts";
 import { chatUri, sessionUri } from "../src/core/channels.ts";
 import { clientToolName } from "../src/pi/client-tools.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
@@ -163,6 +166,23 @@ it("runs a client's tool on that client and gives the model its result", async (
 	assert.equal(call?.displayName, "Echo");
 	assert.deepEqual(JSON.parse(String(call?.status === ToolCallStatus.Running ? call.toolInput : "")), { text: "hi" });
 	assert.ok(fixture.requests[0]?.tools.includes(clientToolName(fixture.clientId, "echo")));
+	// VS Code runs a client tool only from the session's inputNeeded list, not from the chat.
+	const [request] = sessionState(fixture).inputNeeded ?? [];
+	assert.ok(request?.kind === SessionInputRequestKind.ToolClientExecution);
+	assert.deepEqual(
+		{ ...request, toolCall: request.toolCall.toolCallId },
+		{
+			id: clientExecutionId(fixture.chat, call.toolCallId),
+			kind: SessionInputRequestKind.ToolClientExecution,
+			chat: fixture.chat,
+			turnId: "turn-1",
+			clientId: fixture.clientId,
+			toolCall: call.toolCallId,
+		},
+	);
+	// A call running elsewhere does not ask the user for anything.
+	assert.notEqual(sessionState(fixture).status & SessionStatus.InputNeeded, SessionStatus.InputNeeded);
+	assertValid("state", "SessionState", sessionState(fixture));
 
 	fixture.client.dispatch(fixture.chat, {
 		type: ActionType.ChatToolCallComplete,
@@ -178,6 +198,7 @@ it("runs a client's tool on that client and gives the model its result", async (
 
 	const [completed] = toolCalls(fixture);
 	assert.equal(completed?.status, ToolCallStatus.Completed);
+	assert.deepEqual(sessionState(fixture).inputNeeded ?? [], []);
 	assert.equal(completed?.status === ToolCallStatus.Completed && completed.success, true);
 	assert.deepEqual(fixture.requests[1]?.lastToolResult, {
 		...(fixture.requests[1]?.lastToolResult as object),
@@ -185,6 +206,18 @@ it("runs a client's tool on that client and gives the model its result", async (
 		isError: false,
 	});
 	assertValid("state", "ChatState", chatState(fixture));
+});
+
+it("removes a client call from inputNeeded when its turn is cancelled", async (t) => {
+	const fixture = await start(t, [callEcho, fauxAssistantMessage("unused")]);
+	join(fixture);
+	await eventually("the client to be active", () => sessionState(fixture).activeClients.length === 1);
+	fixture.client.dispatch(fixture.chat, userTurnStarted("turn-1", "Use the echo tool", new Date().toISOString()));
+	await eventually("the call to be listed", () => sessionState(fixture).inputNeeded?.length === 1);
+
+	fixture.client.dispatch(fixture.chat, { type: ActionType.ChatTurnCancelled, turnId: "turn-1", duration: 0 });
+	await eventually("the turn to end", () => !chatState(fixture).activeTurn);
+	await eventually("the entry to go", () => (sessionState(fixture).inputNeeded ?? []).length === 0);
 });
 
 it("reports a client's failed result to the model as an error", async (t) => {
@@ -216,6 +249,7 @@ it("fails a waiting call when its client leaves the session", async (t) => {
 	await eventually("the turn to finish", () => !chatState(fixture).activeTurn);
 
 	assert.deepEqual(sessionState(fixture).activeClients, []);
+	assert.deepEqual(sessionState(fixture).inputNeeded ?? [], []);
 	// The host reports the failure the client can no longer report.
 	const [call] = toolCalls(fixture);
 	assert.equal(call?.status, ToolCallStatus.Completed);
@@ -238,6 +272,7 @@ it("keeps a disconnected client's call running while it reconnects", async (t) =
 	await eventually("the host to see the disconnect", () => !fixture.harness.host.isClientConnected(fixture.clientId));
 	assert.equal(sessionState(fixture).activeClients.length, 1);
 	assert.equal(toolCalls(fixture)[0]?.status, ToolCallStatus.Running);
+	assert.equal(sessionState(fixture).inputNeeded?.length, 1);
 
 	// The same client reconnects, resubscribes and finishes the call.
 	const again = await fixture.harness.connect();
