@@ -4,7 +4,8 @@
  * AHP leaves the text that runs a customization to the host: a client asks
  * for completions after `/` and inserts what comes back. pi runs a skill as
  * `/skill:<name>` and a prompt template as `/<name>`, and only when the command
- * opens the message. An extension's commands run the same way, as `/<name>`.
+ * opens the message. An extension's commands run the same way, as `/<name>`,
+ * and so does `/compact`, which this host runs as pi's compaction.
  */
 
 import {
@@ -12,6 +13,7 @@ import {
 	type Customization,
 	CustomizationType,
 	MessageAttachmentKind,
+	type URI,
 } from "@microsoft/agent-host-protocol";
 import { pathToFileUri } from "../core/uri.ts";
 import { COMPACT_COMMAND } from "./compact-command.ts";
@@ -55,76 +57,56 @@ export interface ExtensionCommand {
 	readonly path?: string;
 }
 
+/** A command pi can run, before it becomes a completion. */
+interface SlashCommand {
+	/** What follows the `/`, such as `skill:review`. */
+	readonly command: string;
+	/** The bare name, such as a skill's `review`, which the query may also match. */
+	readonly name?: string;
+	/** The command's file, which the chip points to. */
+	readonly uri?: URI;
+	readonly meta: Record<string, unknown>;
+}
+
+/** This host runs `/compact` before pi sees the message. */
+const COMPACT: SlashCommand = {
+	command: COMPACT_COMMAND,
+	meta: { description: "Compact the conversation, with optional instructions for the summary" },
+};
+
 /**
- * The skills, prompt templates and extension commands pi can run whose command
- * or name starts with what was typed, each inserted as its command and attached
- * as its chip.
+ * The commands pi can run whose command or name starts with what was typed,
+ * each inserted as its command and attached as its chip.
  */
 export function slashCommandItems(
 	token: SlashToken,
 	customizations: readonly Customization[],
 	extensionCommands: readonly ExtensionCommand[],
 ): CompletionItem[] {
+	// When names collide, only the first of these runs: /compact never reaches
+	// pi, which runs an extension's command before a skill or template.
+	const commands = [
+		COMPACT,
+		...extensionCommands.map(extensionSlashCommand),
+		...customizations.flatMap(customizationSlashCommands),
+	];
 	const query = token.query.toLowerCase();
-	// pi runs an extension's command before a skill or template of the same name.
-	const extensionNames = new Set(extensionCommands.map((command) => command.name));
+	const taken = new Set<string>();
 	const items: CompletionItem[] = [];
-	const compact = `${SLASH_TRIGGER}${COMPACT_COMMAND} `;
-	if (COMPACT_COMMAND.startsWith(query)) {
-		items.push({
-			insertText: compact,
-			rangeStart: 0,
-			rangeEnd: token.end,
-			// A built-in command has no file to point at. An empty simple attachment
-			// shows the chip and adds nothing to what pi receives.
-			attachment: {
-				type: MessageAttachmentKind.Simple,
-				label: `${SLASH_TRIGGER}${COMPACT_COMMAND}`,
-				displayKind: SLASH_COMMAND_DISPLAY_KIND,
-				modelRepresentation: "",
-				_meta: { description: "Compact the conversation, with optional instructions for the summary" },
-			},
-		});
-	}
-	for (const child of customizations.flatMap((container) => container.children ?? [])) {
-		if (child.type !== CustomizationType.Skill && child.type !== CustomizationType.Prompt) continue;
-		const command = child.type === CustomizationType.Skill ? `skill:${child.name}` : child.name;
-		// pi reads a command up to its first space, so a name with one cannot run.
-		if (/\s/u.test(child.name)) continue;
-		// A message opening with /compact always compacts, so a template of that name cannot run.
-		if (command === COMPACT_COMMAND) continue;
-		if (extensionNames.has(command)) continue;
-		if (!command.toLowerCase().startsWith(query) && !child.name.toLowerCase().startsWith(query)) continue;
-		items.push({
-			insertText: `${SLASH_TRIGGER}${command} `,
-			rangeStart: 0,
-			rangeEnd: token.end,
-			attachment: {
-				type: MessageAttachmentKind.Resource,
-				label: `${SLASH_TRIGGER}${command}`,
-				displayKind: SLASH_COMMAND_DISPLAY_KIND,
-				uri: child.uri,
-				_meta: { ...(child.description ? { description: child.description } : {}), ...child._meta },
-			},
-		});
-	}
-	for (const command of extensionCommands) {
-		if (/\s/u.test(command.name) || !command.name.toLowerCase().startsWith(query)) continue;
-		const label = `${SLASH_TRIGGER}${command.name}`;
-		const meta = command.description ? { description: command.description } : {};
+	for (const { command, name, uri, meta } of commands) {
+		if (taken.has(command)) continue;
+		taken.add(command);
+		// pi reads a command up to its first space, so one with a space cannot run.
+		if (/\s/u.test(command)) continue;
+		if (!command.toLowerCase().startsWith(query) && !name?.toLowerCase().startsWith(query)) continue;
+		const label = `${SLASH_TRIGGER}${command}`;
 		items.push({
 			insertText: `${label} `,
 			rangeStart: 0,
 			rangeEnd: token.end,
 			// Without a file to point at, the chip adds nothing to the prompt.
-			attachment: command.path
-				? {
-						type: MessageAttachmentKind.Resource,
-						label,
-						displayKind: SLASH_COMMAND_DISPLAY_KIND,
-						uri: pathToFileUri(command.path),
-						_meta: meta,
-					}
+			attachment: uri
+				? { type: MessageAttachmentKind.Resource, label, displayKind: SLASH_COMMAND_DISPLAY_KIND, uri, _meta: meta }
 				: {
 						type: MessageAttachmentKind.Simple,
 						label,
@@ -135,4 +117,28 @@ export function slashCommandItems(
 		});
 	}
 	return items.sort((a, b) => a.insertText.localeCompare(b.insertText));
+}
+
+function extensionSlashCommand(command: ExtensionCommand): SlashCommand {
+	return {
+		command: command.name,
+		...(command.path ? { uri: pathToFileUri(command.path) } : {}),
+		meta: command.description ? { description: command.description } : {},
+	};
+}
+
+/** The skills and prompt templates a customization holds, as pi runs them. */
+function customizationSlashCommands(container: Customization): SlashCommand[] {
+	return (container.children ?? []).flatMap((child) =>
+		child.type === CustomizationType.Skill || child.type === CustomizationType.Prompt
+			? [
+					{
+						command: child.type === CustomizationType.Skill ? `skill:${child.name}` : child.name,
+						name: child.name,
+						uri: child.uri,
+						meta: { ...(child.description ? { description: child.description } : {}), ...child._meta },
+					},
+				]
+			: [],
+	);
 }

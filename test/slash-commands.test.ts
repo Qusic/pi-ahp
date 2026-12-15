@@ -142,7 +142,7 @@ describe("slash commands", () => {
 		);
 	});
 
-	it("offers /compact once, as pi's own, when a prompt template has its name", () => {
+	it("offers /compact once, as pi's own, when a prompt template or an extension has its name", () => {
 		const named: Customization[] = [
 			{
 				type: CustomizationType.Plugin,
@@ -159,12 +159,16 @@ describe("slash commands", () => {
 				],
 			},
 		];
-		const compact = slashCommandItems({ end: 1, query: "" }, named, []).filter(
+		const extensions: ExtensionCommand[] = [{ name: "compact", path: "/ext/compact.ts" }];
+		const compact = slashCommandItems({ end: 1, query: "" }, named, extensions).filter(
 			(item) => item.insertText === "/compact ",
 		);
 
-		assert.equal(compact.length, 1);
-		assert.equal(compact[0]?.attachment?.type, MessageAttachmentKind.Simple);
+		// The template's chip and the extension's would point to their files.
+		assert.deepEqual(
+			compact.map((item) => item.attachment?.type),
+			[MessageAttachmentKind.Simple],
+		);
 	});
 
 	it("matches what was typed against the command or the bare name", () => {
