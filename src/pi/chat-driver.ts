@@ -39,7 +39,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import type { AhpHost } from "../core/host.ts";
-import { parseCompact } from "./compact-command.ts";
+import { type CompactCommand, parseCompact } from "./compact-command.ts";
 import type { PiResources } from "./customizations.ts";
 import { TurnMapper } from "./event-mapper.ts";
 import { messageInputForPi } from "./message-input.ts";
@@ -58,6 +58,7 @@ export interface PiBackend {
 	start?(): Promise<void>;
 	/** Resolves after the whole run (including retries); the signal protects preflight after cancellation. */
 	prompt(text: string, images?: ImageContent[], signal?: AbortSignal): Promise<void>;
+	/** Compacts the conversation as pi's `/compact` does, following the user's instructions for the summary. */
 	compact?(instructions: string | undefined): Promise<void>;
 	/**
 	 * Gives pi a steering message for the run in flight, failing once the signal
@@ -113,7 +114,8 @@ interface PromptResult {
 
 interface ActiveRun {
 	readonly mapper: TurnMapper;
-	readonly compact: ReturnType<typeof parseCompact>;
+	/** Set when the turn's message is a `/compact`, which runs instead of a prompt. */
+	readonly compact: CompactCommand | undefined;
 	/** Ends with the run, stopping preflight and steering still on their way to pi. */
 	readonly abort: AbortController;
 	/** A prompt settled while quiescing: the turn takes it only if the abort fails. */
@@ -268,10 +270,17 @@ export class ChatDriver {
 				this.#cancelTurn(action.turnId);
 				return true;
 			case ActionType.ChatPendingMessageSet:
-				// Steering goes to the run pi is working on, once. Anything else,
-				// including steering while a cancellation settles, waits in
-				// protocol state and starts at once if the chat is idle.
-				if (action.kind === PendingMessageKind.Steering && this.#run && !this.#cancellation) {
+				// Steering goes to the model run pi is working on, once. Anything else
+				// waits in protocol state and starts at once if the chat is idle,
+				// including steering while a cancellation settles or a compaction runs,
+				// and a /compact, which runs on its own.
+				if (
+					action.kind === PendingMessageKind.Steering &&
+					this.#run &&
+					!this.#run.compact &&
+					!this.#cancellation &&
+					!parseCompact(action.message.text)
+				) {
 					if (!this.holdsSteering(action.id)) this.#handOff(this.#run, action.id, action.message);
 				} else {
 					this.#startNextPendingMessage();
@@ -285,8 +294,6 @@ export class ChatDriver {
 	// ── Turn lifecycle ──────────────────────────────────────────────────────
 
 	#handOff(run: ActiveRun, id: string, message: Message): void {
-		// Manual compaction is a stand-alone operation, not input for the current model run.
-		if (run.compact || parseCompact(message.text)) return;
 		this.#handedOff.push(id);
 		const input = messageInputForPi(message);
 		const delivery = this.#backend.steer(input.text, input.images, run.abort.signal).then(
