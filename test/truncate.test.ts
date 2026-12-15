@@ -206,15 +206,18 @@ describe("in-process pi navigation", () => {
 		const { workspace } = usePiEnvironment(t);
 		const faux = createFauxCore({});
 		faux.setResponses([
+			// Long enough that pi has something to compact.
 			fauxAssistantMessage("x".repeat(4000)),
 			fauxAssistantMessage("y".repeat(4000)),
 			fauxAssistantMessage("Summary of the conversation so far."),
 			fauxAssistantMessage("after"),
 		]);
+		let manager: SessionManager | undefined;
 		const harness = await startHarness({
 			sessions: true,
 			workingDirectory: workspace,
 			createBackend: async (session) => {
+				manager = session.sessionManager;
 				const backend = await InProcessPiBackend.create({
 					cwd: session.workingDirectory,
 					sessionManager: session.sessionManager,
@@ -256,6 +259,11 @@ describe("in-process pi navigation", () => {
 		client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: "compact" });
 		const echo = must((await subscription.next()).value);
 		assert.equal(echo.params.rejectionReason, undefined);
+		assert.deepEqual(
+			chatState().turns.map((done) => done.id),
+			["first", "second", "compact"],
+		);
+		assert.equal(must(manager).getLeafEntry()?.type, "compaction");
 	});
 });
 
