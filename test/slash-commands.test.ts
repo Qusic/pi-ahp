@@ -47,7 +47,10 @@ describe("slash commands", () => {
 	});
 
 	it("offers each skill and prompt template pi can run, as the command that runs it", () => {
-		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" });
+		// pi's own /compact has a test of its own.
+		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" }).filter(
+			(item) => item.insertText !== "/compact ",
+		);
 
 		assert.deepEqual(items, [
 			{
@@ -92,7 +95,7 @@ describe("slash commands", () => {
 
 		assert.deepEqual(
 			items.map((item) => item.insertText),
-			["/fix ", "/mcp ", "/rename ", "/skill:review "],
+			["/compact ", "/fix ", "/mcp ", "/rename ", "/skill:review "],
 		);
 		assert.deepEqual(chip("/fix "), {
 			type: MessageAttachmentKind.Resource,
@@ -113,6 +116,53 @@ describe("slash commands", () => {
 			["/rename ", "/skill:review "],
 		);
 		for (const item of items) assertValid("commands", "CompletionItem", item);
+	});
+
+	it("offers pi's /compact as a chip that adds nothing to the prompt", () => {
+		const items = slashCommandItems(CUSTOMIZATIONS, { end: 4, query: "com" });
+
+		assert.deepEqual(items, [
+			{
+				insertText: "/compact ",
+				rangeStart: 0,
+				rangeEnd: 4,
+				attachment: {
+					type: MessageAttachmentKind.Simple,
+					label: "/compact",
+					displayKind: "skill",
+					modelRepresentation: "",
+					_meta: { description: "Compact the conversation, with optional instructions for the summary" },
+				},
+			},
+		]);
+		assertValid("commands", "CompletionItem", items[0]);
+		assert.equal(
+			slashCommandItems(CUSTOMIZATIONS, { end: 2, query: "f" }).some((item) => item.insertText === "/compact "),
+			false,
+		);
+	});
+
+	it("offers /compact once, as pi's own, when a prompt template has its name", () => {
+		const named: Customization[] = [
+			{
+				type: CustomizationType.Plugin,
+				id: "file:///p",
+				uri: "file:///p",
+				name: "p",
+				children: [
+					{
+						type: CustomizationType.Prompt,
+						id: "file:///p/compact.md",
+						uri: "file:///p/compact.md",
+						name: "compact",
+					},
+				],
+			},
+		];
+		const compact = slashCommandItems(named, { end: 1, query: "" }).filter((item) => item.insertText === "/compact ");
+
+		assert.equal(compact.length, 1);
+		assert.equal(compact[0]?.attachment?.type, MessageAttachmentKind.Simple);
 	});
 
 	it("matches what was typed against the command or the bare name", () => {

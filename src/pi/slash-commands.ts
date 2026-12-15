@@ -25,6 +25,12 @@ export const SLASH_TRIGGER = "/";
  */
 export const SLASH_COMMAND_DISPLAY_KIND = "skill";
 
+/**
+ * pi's own command for compacting the conversation. The chat driver runs a
+ * message that opens with it as a compaction, never as a prompt.
+ */
+const COMPACT_COMMAND = "compact";
+
 export interface SlashToken {
 	/** Offset just past the token. */
 	readonly end: number;
@@ -68,11 +74,30 @@ export function slashCommandItems(
 	// pi runs an extension's command before a skill or template of the same name.
 	const extensionNames = new Set(extensionCommands.map((command) => command.name));
 	const items: CompletionItem[] = [];
+	const compact = `${SLASH_TRIGGER}${COMPACT_COMMAND} `;
+	if (COMPACT_COMMAND.startsWith(query)) {
+		items.push({
+			insertText: compact,
+			rangeStart: 0,
+			rangeEnd: token.end,
+			// A built-in command has no file to point at. An empty simple attachment
+			// shows the chip and adds nothing to what pi receives.
+			attachment: {
+				type: MessageAttachmentKind.Simple,
+				label: `${SLASH_TRIGGER}${COMPACT_COMMAND}`,
+				displayKind: SLASH_COMMAND_DISPLAY_KIND,
+				modelRepresentation: "",
+				_meta: { description: "Compact the conversation, with optional instructions for the summary" },
+			},
+		});
+	}
 	for (const child of customizations.flatMap((container) => container.children ?? [])) {
 		if (child.type !== CustomizationType.Skill && child.type !== CustomizationType.Prompt) continue;
 		const command = child.type === CustomizationType.Skill ? `skill:${child.name}` : child.name;
 		// pi reads a command up to its first space, so a name with one cannot run.
 		if (/\s/u.test(child.name)) continue;
+		// A message opening with /compact always compacts, so a template of that name cannot run.
+		if (command === COMPACT_COMMAND) continue;
 		if (extensionNames.has(command)) continue;
 		if (!command.toLowerCase().startsWith(query) && !child.name.toLowerCase().startsWith(query)) continue;
 		items.push({
