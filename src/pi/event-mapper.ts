@@ -36,7 +36,13 @@ import {
 	type StateAction,
 	ToolCallConfirmationReason,
 } from "@microsoft/agent-host-protocol";
-import { describeToolCall, RESPONDING_ACTIVITY, THINKING_ACTIVITY, toolCallDescription } from "./activity.ts";
+import {
+	COMPACTING_ACTIVITY,
+	describeToolCall,
+	RESPONDING_ACTIVITY,
+	THINKING_ACTIVITY,
+	toolCallDescription,
+} from "./activity.ts";
 import {
 	agentRunFailure,
 	compactionNotification,
@@ -194,10 +200,13 @@ export class TurnMapper {
 			case "agent_start":
 				// A run beginning, or resuming after a retry.
 				return this.#setActivity(THINKING_ACTIVITY);
-			case "compaction_end":
-				return event.result !== undefined && !event.aborted
-					? [{ type: ActionType.ChatResponsePart, turnId: this.turnId, part: compactionNotification() }]
-					: [];
+			case "compaction_start":
+				return this.#setActivity(COMPACTING_ACTIVITY);
+			case "compaction_end": {
+				const cleared = this.#setActivity(undefined);
+				if (event.result === undefined || event.aborted) return cleared;
+				return [...cleared, { type: ActionType.ChatResponsePart, turnId: this.turnId, part: compactionNotification() }];
+			}
 			default:
 				// Pi can still fail after agent_settled; the driver closes the turn
 				// only when prompt() resolves or rejects. Other run boundaries and
