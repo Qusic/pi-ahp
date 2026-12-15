@@ -569,6 +569,11 @@ export class ChatDriver {
 		}
 	}
 
+	/** The commands pi's extensions registered, or none before the agent starts. */
+	extensionCommands(): ExtensionCommand[] {
+		return this.#backend.extensionCommands?.() ?? [];
+	}
+
 	/**
 	 * Puts the model a new message would use into the chat's draft.
 	 *
@@ -577,11 +582,6 @@ export class ChatDriver {
 	 * says which model and reasoning effort are in effect. Only the selection is
 	 * the host's; the rest of the draft is left as it is.
 	 */
-	/** The commands pi's extensions registered, or none before the agent starts. */
-	extensionCommands(): ExtensionCommand[] {
-		return this.#backend.extensionCommands?.() ?? [];
-	}
-
 	publishSelection(): void {
 		const selection = this.#backend.currentSelection?.();
 		if (!selection) {

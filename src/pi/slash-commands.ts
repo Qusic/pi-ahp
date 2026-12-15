@@ -56,8 +56,8 @@ export interface ExtensionCommand {
 	/** What pi runs it as, without the `/`. */
 	readonly name: string;
 	readonly description?: string;
-	/** The extension's file, which the chip points to. */
-	readonly path: string;
+	/** The extension's file, which the chip points to. pi's built-in extensions have none. */
+	readonly path?: string;
 }
 
 /**
@@ -71,6 +71,8 @@ export function slashCommandItems(
 	extensionCommands: readonly ExtensionCommand[] = [],
 ): CompletionItem[] {
 	const query = token.query.toLowerCase();
+	// pi runs an extension's command before a skill or template of the same name.
+	const extensionNames = new Set(extensionCommands.map((command) => command.name));
 	const items: CompletionItem[] = [];
 	const compact = `${SLASH_TRIGGER}${COMPACT_COMMAND} `;
 	if (COMPACT_COMMAND.startsWith(query)) {
@@ -96,6 +98,7 @@ export function slashCommandItems(
 		if (/\s/u.test(child.name)) continue;
 		// A message opening with /compact always compacts, so a template of that name cannot run.
 		if (command === COMPACT_COMMAND) continue;
+		if (extensionNames.has(command)) continue;
 		if (!command.toLowerCase().startsWith(query) && !child.name.toLowerCase().startsWith(query)) continue;
 		items.push({
 			insertText: `${SLASH_TRIGGER}${command} `,
@@ -110,24 +113,30 @@ export function slashCommandItems(
 			},
 		});
 	}
-	const taken = new Set(items.map((item) => item.insertText));
 	for (const command of extensionCommands) {
 		if (/\s/u.test(command.name) || !command.name.toLowerCase().startsWith(query)) continue;
-		const insertText = `${SLASH_TRIGGER}${command.name} `;
-		// pi runs a skill or template before an extension command of the same name.
-		if (taken.has(insertText)) continue;
-		taken.add(insertText);
+		const label = `${SLASH_TRIGGER}${command.name}`;
+		const meta = command.description ? { description: command.description } : {};
 		items.push({
-			insertText,
+			insertText: `${label} `,
 			rangeStart: 0,
 			rangeEnd: token.end,
-			attachment: {
-				type: MessageAttachmentKind.Resource,
-				label: `${SLASH_TRIGGER}${command.name}`,
-				displayKind: SLASH_COMMAND_DISPLAY_KIND,
-				uri: pathToFileUri(command.path),
-				_meta: command.description ? { description: command.description } : {},
-			},
+			// Without a file to point at, the chip adds nothing to the prompt.
+			attachment: command.path
+				? {
+						type: MessageAttachmentKind.Resource,
+						label,
+						displayKind: SLASH_COMMAND_DISPLAY_KIND,
+						uri: pathToFileUri(command.path),
+						_meta: meta,
+					}
+				: {
+						type: MessageAttachmentKind.Simple,
+						label,
+						displayKind: SLASH_COMMAND_DISPLAY_KIND,
+						modelRepresentation: "",
+						_meta: meta,
+					},
 		});
 	}
 	return items.sort((a, b) => a.insertText.localeCompare(b.insertText));

@@ -81,29 +81,36 @@ describe("slash commands", () => {
 		for (const item of items) assertValid("commands", "CompletionItem", item);
 	});
 
-	it("offers the commands pi's extensions registered, after the skills and templates they do not shadow", () => {
+	it("offers the commands pi's extensions registered, over templates of the same name", () => {
 		const extensions: ExtensionCommand[] = [
 			{ name: "rename", description: "Set the session name", path: "/ext/rename.ts" },
-			// pi runs the prompt template of this name instead, so it is not offered twice.
-			{ name: "fix", description: "Shadowed", path: "/ext/fix.ts" },
+			// pi runs this rather than the prompt template of the same name.
+			{ name: "fix", description: "Fix it the extension's way", path: "/ext/fix.ts" },
+			// pi's built-in extensions have no file.
+			{ name: "mcp", description: "Manage MCP servers" },
 			{ name: "two words", path: "/ext/bad.ts" },
 		];
 		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" }, extensions);
+		const chip = (insertText: string) => items.find((item) => item.insertText === insertText)?.attachment;
 
 		assert.deepEqual(
 			items.map((item) => item.insertText),
-			["/compact ", "/fix ", "/rename ", "/skill:review "],
+			["/compact ", "/fix ", "/mcp ", "/rename ", "/skill:review "],
 		);
-		const rename = items.find((item) => item.insertText === "/rename ");
-		assert.deepEqual(rename?.attachment, {
+		assert.deepEqual(chip("/fix "), {
 			type: MessageAttachmentKind.Resource,
-			label: "/rename",
+			label: "/fix",
 			displayKind: "skill",
-			uri: "file:///ext/rename.ts",
-			_meta: { description: "Set the session name" },
+			uri: "file:///ext/fix.ts",
+			_meta: { description: "Fix it the extension's way" },
 		});
-		const fix = items.find((item) => item.insertText === "/fix ")?.attachment;
-		assert.equal(fix && "uri" in fix ? fix.uri : undefined, "file:///demo/prompts/fix.md");
+		assert.deepEqual(chip("/mcp "), {
+			type: MessageAttachmentKind.Simple,
+			label: "/mcp",
+			displayKind: "skill",
+			modelRepresentation: "",
+			_meta: { description: "Manage MCP servers" },
+		});
 		assert.deepEqual(
 			slashCommandItems(CUSTOMIZATIONS, { end: 3, query: "re" }, extensions).map((item) => item.insertText),
 			["/rename ", "/skill:review "],
