@@ -49,7 +49,7 @@ The host and port can also be overridden for one run:
 pi-ahp --host 127.0.0.1 --port 31546
 ```
 
-Enter the printed URL in any AHP client. The direct listener is bring-your-own-network: reach it through Tailscale, SSH port forwarding, a reverse proxy, or any other network you manage. Keep the connection token enabled whenever the listener is reachable beyond localhost.
+Enter the printed URL in any AHP client. When the output is not a terminal, as when a service writes it to a log file, the URL leaves the token out; copy it from `settings.json`. The direct listener is bring-your-own-network: reach it through Tailscale, SSH port forwarding, a reverse proxy, or any other network you manage. Keep the connection token enabled whenever the listener is reachable beyond localhost.
 
 `pi-ahp-tunnel` instead creates or reuses a Microsoft Dev Tunnel for clients that support it, including VS Code and Agent Console. It requires the [`devtunnel` CLI](https://aka.ms/devtunnels/download) and does not use the direct-listener settings:
 

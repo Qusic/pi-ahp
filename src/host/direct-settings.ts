@@ -102,3 +102,26 @@ function writeSettings(settings: DirectListenerSettings, path: string = getSetti
 	// Owner-only: the token is a bearer credential for the endpoint.
 	writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 }
+
+/**
+ * The line that tells the user where to connect.
+ *
+ * In a terminal it is the whole URL, token included, for the user to copy. When
+ * the output goes elsewhere, as to a service's log file, the token stays out:
+ * the log can outlive the token's secrecy and be read by anyone who can read
+ * the file, so the line points to the settings file instead.
+ */
+export function listeningMessage(
+	endpoint: { host: string; port: number },
+	token: string | null,
+	toTerminal: boolean,
+	settingsPath: string = getSettingsPath(),
+): string {
+	const url = `ws://${endpoint.host}:${endpoint.port}`;
+	if (token === null) {
+		return `pi-ahp listening on ${url} (no token — anyone who can reach ${endpoint.host} can drive the agent)`;
+	}
+	return toTerminal
+		? `pi-ahp listening on ${url}?token=${token}`
+		: `pi-ahp listening on ${url}?token=<token in ${settingsPath}>`;
+}

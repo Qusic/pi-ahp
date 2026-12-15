@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { loadDirectListenerSettings, SettingsError } from "../src/host/direct-settings.ts";
+import { listeningMessage, loadDirectListenerSettings, SettingsError } from "../src/host/direct-settings.ts";
 import { useEnvironmentVariable } from "./support/environment.ts";
 
 function fixture(): { path: string; write(value: unknown): void; close(): void } {
@@ -94,6 +94,29 @@ describe("direct listener settings", () => {
 			}
 		} finally {
 			f.close();
+		}
+	});
+});
+
+describe("listening message", () => {
+	const endpoint = { host: "127.0.0.1", port: 32145 };
+
+	it("prints the whole URL in a terminal, for the user to copy", () => {
+		assert.equal(
+			listeningMessage(endpoint, "secret-token", true, "/x/settings.json"),
+			"pi-ahp listening on ws://127.0.0.1:32145?token=secret-token",
+		);
+	});
+
+	it("keeps the token out of output that is not a terminal, such as a service log", () => {
+		const message = listeningMessage(endpoint, "secret-token", false, "/x/settings.json");
+		assert.equal(message.includes("secret-token"), false);
+		assert.equal(message, "pi-ahp listening on ws://127.0.0.1:32145?token=<token in /x/settings.json>");
+	});
+
+	it("warns when there is no token, wherever the output goes", () => {
+		for (const toTerminal of [true, false]) {
+			assert.match(listeningMessage(endpoint, null, toTerminal), /no token — anyone who can reach 127\.0\.0\.1/u);
 		}
 	});
 });
