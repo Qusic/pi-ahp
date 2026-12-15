@@ -48,7 +48,7 @@ describe("slash commands", () => {
 
 	it("offers each skill and prompt template pi can run, as the command that runs it", () => {
 		// pi's own /compact has a test of its own.
-		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" }).filter(
+		const items = slashCommandItems({ end: 1, query: "" }, CUSTOMIZATIONS, []).filter(
 			(item) => item.insertText !== "/compact ",
 		);
 
@@ -90,7 +90,7 @@ describe("slash commands", () => {
 			{ name: "mcp", description: "Manage MCP servers" },
 			{ name: "two words", path: "/ext/bad.ts" },
 		];
-		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" }, extensions);
+		const items = slashCommandItems({ end: 1, query: "" }, CUSTOMIZATIONS, extensions);
 		const chip = (insertText: string) => items.find((item) => item.insertText === insertText)?.attachment;
 
 		assert.deepEqual(
@@ -112,14 +112,14 @@ describe("slash commands", () => {
 			_meta: { description: "Manage MCP servers" },
 		});
 		assert.deepEqual(
-			slashCommandItems(CUSTOMIZATIONS, { end: 3, query: "re" }, extensions).map((item) => item.insertText),
+			slashCommandItems({ end: 3, query: "re" }, CUSTOMIZATIONS, extensions).map((item) => item.insertText),
 			["/rename ", "/skill:review "],
 		);
 		for (const item of items) assertValid("commands", "CompletionItem", item);
 	});
 
 	it("offers pi's /compact as a chip that adds nothing to the prompt", () => {
-		const items = slashCommandItems(CUSTOMIZATIONS, { end: 4, query: "com" });
+		const items = slashCommandItems({ end: 4, query: "com" }, CUSTOMIZATIONS, []);
 
 		assert.deepEqual(items, [
 			{
@@ -137,7 +137,7 @@ describe("slash commands", () => {
 		]);
 		assertValid("commands", "CompletionItem", items[0]);
 		assert.equal(
-			slashCommandItems(CUSTOMIZATIONS, { end: 2, query: "f" }).some((item) => item.insertText === "/compact "),
+			slashCommandItems({ end: 2, query: "f" }, CUSTOMIZATIONS, []).some((item) => item.insertText === "/compact "),
 			false,
 		);
 	});
@@ -159,7 +159,9 @@ describe("slash commands", () => {
 				],
 			},
 		];
-		const compact = slashCommandItems(named, { end: 1, query: "" }).filter((item) => item.insertText === "/compact ");
+		const compact = slashCommandItems({ end: 1, query: "" }, named, []).filter(
+			(item) => item.insertText === "/compact ",
+		);
 
 		assert.equal(compact.length, 1);
 		assert.equal(compact[0]?.attachment?.type, MessageAttachmentKind.Simple);
@@ -167,7 +169,7 @@ describe("slash commands", () => {
 
 	it("matches what was typed against the command or the bare name", () => {
 		const inserted = (query: string) =>
-			slashCommandItems(CUSTOMIZATIONS, { end: query.length + 1, query }).map((item) => item.insertText);
+			slashCommandItems({ end: query.length + 1, query }, CUSTOMIZATIONS, []).map((item) => item.insertText);
 
 		assert.deepEqual(inserted("re"), ["/skill:review "]);
 		assert.deepEqual(inserted("skill:"), ["/skill:review "]);

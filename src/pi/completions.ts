@@ -116,8 +116,8 @@ export class CompletionService {
 		if (command) {
 			return {
 				items: slashCommandItems(
-					this.#options.customizationsFor?.(params.channel) ?? [],
 					command,
+					this.#options.customizationsFor?.(params.channel) ?? [],
 					this.#options.extensionCommandsFor?.(params.channel) ?? [],
 				),
 			};

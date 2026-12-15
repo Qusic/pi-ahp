@@ -61,9 +61,9 @@ export interface ExtensionCommand {
  * as its chip.
  */
 export function slashCommandItems(
-	customizations: readonly Customization[],
 	token: SlashToken,
-	extensionCommands: readonly ExtensionCommand[] = [],
+	customizations: readonly Customization[],
+	extensionCommands: readonly ExtensionCommand[],
 ): CompletionItem[] {
 	const query = token.query.toLowerCase();
 	// pi runs an extension's command before a skill or template of the same name.

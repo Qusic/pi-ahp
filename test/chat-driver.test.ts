@@ -626,7 +626,7 @@ describe("chat driver", () => {
 	});
 
 	it("compacts when /compact is picked from completions, keeping its chip on the turn", async () => {
-		const [completion] = slashCommandItems([], { end: 4, query: "com" });
+		const [completion] = slashCommandItems({ end: 4, query: "com" }, [], []);
 		const attachment = must(completion?.attachment);
 		const message: Message = {
 			text: `${completion?.insertText}keep the test plan`,
