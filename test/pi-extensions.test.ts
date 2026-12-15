@@ -7,6 +7,7 @@ import { it } from "node:test";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
+import { must } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
 import { installSessionEventProbe } from "./support/extension-probe.ts";
 import { usePiEnvironment } from "./support/replay.ts";
@@ -76,8 +77,13 @@ it("lists the commands pi's extensions registered, for the slash command menu", 
 	});
 	try {
 		await backend.start();
-		const rename = backend.extensionCommands().find((command) => command.name === "rename");
-		assert.deepEqual(rename, { name: "rename", description: "Set the session name", path: file });
+		const commands = backend.extensionCommands();
+		assert.deepEqual(
+			commands.find((command) => command.name === "rename"),
+			{ name: "rename", description: "Set the session name", path: file },
+		);
+		// pi's built-in MCP extension has no file for a chip to point at.
+		assert.equal(must(commands.find((command) => command.name === "mcp")).path, undefined);
 	} finally {
 		await backend.dispose();
 	}

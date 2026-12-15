@@ -83,6 +83,8 @@ describe("slash commands", () => {
 			{ name: "rename", description: "Set the session name", path: "/ext/rename.ts" },
 			// pi runs this rather than the prompt template of the same name.
 			{ name: "fix", description: "Fix it the extension's way", path: "/ext/fix.ts" },
+			// pi's built-in extensions have no file.
+			{ name: "mcp", description: "Manage MCP servers" },
 			{ name: "two words", path: "/ext/bad.ts" },
 		];
 		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" }, extensions);
@@ -90,7 +92,7 @@ describe("slash commands", () => {
 
 		assert.deepEqual(
 			items.map((item) => item.insertText),
-			["/fix ", "/rename ", "/skill:review "],
+			["/fix ", "/mcp ", "/rename ", "/skill:review "],
 		);
 		assert.deepEqual(chip("/fix "), {
 			type: MessageAttachmentKind.Resource,
@@ -98,6 +100,13 @@ describe("slash commands", () => {
 			displayKind: "skill",
 			uri: "file:///ext/fix.ts",
 			_meta: { description: "Fix it the extension's way" },
+		});
+		assert.deepEqual(chip("/mcp "), {
+			type: MessageAttachmentKind.Simple,
+			label: "/mcp",
+			displayKind: "skill",
+			modelRepresentation: "",
+			_meta: { description: "Manage MCP servers" },
 		});
 		assert.deepEqual(
 			slashCommandItems(CUSTOMIZATIONS, { end: 3, query: "re" }, extensions).map((item) => item.insertText),

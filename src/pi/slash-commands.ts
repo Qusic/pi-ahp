@@ -50,8 +50,8 @@ export interface ExtensionCommand {
 	/** What pi runs it as, without the `/`. */
 	readonly name: string;
 	readonly description?: string;
-	/** The extension's file, which the chip points to. */
-	readonly path: string;
+	/** The extension's file, which the chip points to. pi's built-in extensions have none. */
+	readonly path?: string;
 }
 
 /**
@@ -90,17 +90,28 @@ export function slashCommandItems(
 	}
 	for (const command of extensionCommands) {
 		if (/\s/u.test(command.name) || !command.name.toLowerCase().startsWith(query)) continue;
+		const label = `${SLASH_TRIGGER}${command.name}`;
+		const meta = command.description ? { description: command.description } : {};
 		items.push({
-			insertText: `${SLASH_TRIGGER}${command.name} `,
+			insertText: `${label} `,
 			rangeStart: 0,
 			rangeEnd: token.end,
-			attachment: {
-				type: MessageAttachmentKind.Resource,
-				label: `${SLASH_TRIGGER}${command.name}`,
-				displayKind: SLASH_COMMAND_DISPLAY_KIND,
-				uri: pathToFileUri(command.path),
-				_meta: command.description ? { description: command.description } : {},
-			},
+			// Without a file to point at, the chip adds nothing to the prompt.
+			attachment: command.path
+				? {
+						type: MessageAttachmentKind.Resource,
+						label,
+						displayKind: SLASH_COMMAND_DISPLAY_KIND,
+						uri: pathToFileUri(command.path),
+						_meta: meta,
+					}
+				: {
+						type: MessageAttachmentKind.Simple,
+						label,
+						displayKind: SLASH_COMMAND_DISPLAY_KIND,
+						modelRepresentation: "",
+						_meta: meta,
+					},
 		});
 	}
 	return items.sort((a, b) => a.insertText.localeCompare(b.insertText));

@@ -10,6 +10,7 @@
  * @see ../pi/chat-driver.ts for how a backend is driven
  */
 
+import { isAbsolute } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
@@ -165,7 +166,8 @@ export class InProcessPiBackend implements PiBackend {
 		return this.#session.extensionRunner.getRegisteredCommands().map((command) => ({
 			name: command.invocationName,
 			...(command.description ? { description: command.description } : {}),
-			path: command.sourceInfo.path,
+			// pi's built-in extensions have no file; their path reads like `builtin:mcp`.
+			...(isAbsolute(command.sourceInfo.path) ? { path: command.sourceInfo.path } : {}),
 		}));
 	}
 
