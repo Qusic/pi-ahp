@@ -124,16 +124,19 @@ describe("activity over a turn", () => {
 	});
 
 	it("says compacting until the compaction ends, however it ends", () => {
-		for (const outcome of [
-			{ aborted: false, result: { summary: "s", firstKeptEntryId: "a1", tokensBefore: 100 } },
-			{ aborted: true, result: undefined },
+		for (const { name, outcome } of [
+			{
+				name: "completed",
+				outcome: { aborted: false, result: { summary: "s", firstKeptEntryId: "a1", tokensBefore: 100 } },
+			},
+			{ name: "aborted", outcome: { aborted: true, result: undefined } },
 		]) {
 			const { actions } = run([
 				event({ type: "compaction_start", reason: "threshold" }),
 				event({ type: "compaction_end", reason: "threshold", willRetry: false, ...outcome }),
 			]);
 
-			assert.deepEqual(activities(actions), [COMPACTING_ACTIVITY, undefined]);
+			assert.deepEqual(activities(actions), [COMPACTING_ACTIVITY, undefined], name);
 		}
 	});
 
