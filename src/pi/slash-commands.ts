@@ -65,12 +65,15 @@ export function slashCommandItems(
 	extensionCommands: readonly ExtensionCommand[] = [],
 ): CompletionItem[] {
 	const query = token.query.toLowerCase();
+	// pi runs an extension's command before a skill or template of the same name.
+	const extensionNames = new Set(extensionCommands.map((command) => command.name));
 	const items: CompletionItem[] = [];
 	for (const child of customizations.flatMap((container) => container.children ?? [])) {
 		if (child.type !== CustomizationType.Skill && child.type !== CustomizationType.Prompt) continue;
 		const command = child.type === CustomizationType.Skill ? `skill:${child.name}` : child.name;
 		// pi reads a command up to its first space, so a name with one cannot run.
 		if (/\s/u.test(child.name)) continue;
+		if (extensionNames.has(command)) continue;
 		if (!command.toLowerCase().startsWith(query) && !child.name.toLowerCase().startsWith(query)) continue;
 		items.push({
 			insertText: `${SLASH_TRIGGER}${command} `,
@@ -85,15 +88,10 @@ export function slashCommandItems(
 			},
 		});
 	}
-	const taken = new Set(items.map((item) => item.insertText));
 	for (const command of extensionCommands) {
 		if (/\s/u.test(command.name) || !command.name.toLowerCase().startsWith(query)) continue;
-		const insertText = `${SLASH_TRIGGER}${command.name} `;
-		// pi runs a skill or template before an extension command of the same name.
-		if (taken.has(insertText)) continue;
-		taken.add(insertText);
 		items.push({
-			insertText,
+			insertText: `${SLASH_TRIGGER}${command.name} `,
 			rangeStart: 0,
 			rangeEnd: token.end,
 			attachment: {
