@@ -14,6 +14,7 @@ import {
 	MessageAttachmentKind,
 } from "@microsoft/agent-host-protocol";
 import { pathToFileUri } from "../core/uri.ts";
+import { COMPACT_COMMAND } from "./compact-command.ts";
 
 /** The character that opens a slash command. */
 export const SLASH_TRIGGER = "/";
@@ -24,12 +25,6 @@ export const SLASH_TRIGGER = "/";
  * too: VS Code would send any other kind back as a plain file reference.
  */
 export const SLASH_COMMAND_DISPLAY_KIND = "skill";
-
-/**
- * pi's own command for compacting the conversation. The chat driver runs a
- * message that opens with it as a compaction, never as a prompt.
- */
-const COMPACT_COMMAND = "compact";
 
 export interface SlashToken {
 	/** Offset just past the token. */
