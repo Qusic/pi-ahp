@@ -37,6 +37,7 @@ import { AhpHost } from "../src/core/host.ts";
 import { ChatDriver, type PiBackend } from "../src/pi/chat-driver.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { type BackendFactory, SessionRegistry } from "../src/pi/session-registry.ts";
+import { slashCommandItems } from "../src/pi/slash-commands.ts";
 import { serveWebSocket } from "../src/transport/websocket.ts";
 import { userTurnStarted } from "./support/actions.ts";
 import { must, turnError } from "./support/assertions.ts";
@@ -314,6 +315,31 @@ describe("chat driver", () => {
 		assert.deepEqual(backend.prompts, ["long running"]);
 		assert.deepEqual(backend.compactions, ["keep the test results"]);
 		assert.match(JSON.stringify(state.turns[1]?.responseParts), /Conversation compacted/);
+	});
+
+	it("compacts when /compact is picked from completions, keeping its chip on the turn", async () => {
+		const [completion] = slashCommandItems([], { end: 4, query: "com" });
+		const attachment = must(completion?.attachment);
+		const message: Message = {
+			text: `${completion?.insertText}keep the test plan`,
+			origin: { kind: MessageKind.User },
+			// The client places the chip over the command it inserted.
+			attachments: [
+				{ ...attachment, range: { start: { line: 0, character: 0 }, end: { line: 0, character: "/compact".length } } },
+			],
+		};
+		fixture.client.dispatch(fixture.chatChannel, {
+			type: ActionType.ChatTurnStarted,
+			turnId: "picked",
+			startedAt: new Date().toISOString(),
+			message,
+		});
+		const state = await untilIdle(1);
+
+		assert.deepEqual(backend.compactions, ["keep the test plan"]);
+		assert.deepEqual(backend.prompts, []);
+		assert.deepEqual(state.turns[0]?.message.attachments, message.attachments);
+		assert.match(JSON.stringify(state.turns[0]?.responseParts), /Conversation compacted/);
 	});
 
 	it("creates the session's default chat and points defaultChat at it", async () => {
