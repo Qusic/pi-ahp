@@ -73,8 +73,8 @@ interface PiMessageEnd {
 	readonly message?: {
 		readonly role?: string;
 		readonly usage?: PiUsage;
+		readonly provider?: string;
 		readonly model?: string;
-		readonly responseModel?: string;
 		readonly stopReason?: string;
 		readonly errorMessage?: string;
 	};

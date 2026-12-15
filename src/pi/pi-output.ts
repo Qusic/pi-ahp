@@ -9,6 +9,7 @@ import {
 	ToolResultContentType,
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
+import { modelSelectionId } from "./models.ts";
 
 /** Token counts pi reports for one assistant message. */
 export interface PiUsage {
@@ -19,19 +20,17 @@ export interface PiUsage {
 }
 
 /**
- * What one of pi's assistant messages used, and the model that answered. Like
- * pi's own context count, it leaves out a reply that was aborted, failed or
- * reported no tokens.
+ * What one of pi's assistant messages used. Like pi's own context count, it
+ * leaves out a reply that was aborted, failed or reported no tokens.
  */
 export function usageOf(message: {
+	readonly provider?: string;
 	readonly model?: string;
-	readonly responseModel?: string;
 	readonly stopReason?: string;
 	readonly usage?: PiUsage;
 }): UsageInfo | undefined {
-	const { stopReason, usage } = message;
+	const { provider, model, stopReason, usage } = message;
 	if (!usage || stopReason === "aborted" || stopReason === "error") return undefined;
-	const model = message.responseModel ?? message.model;
 	// Clients take inputTokens as the whole prompt and cacheReadTokens as the
 	// cached part of it, while pi reports each kind of input separately.
 	const inputTokens = usage.input + usage.cacheRead + usage.cacheWrite;
@@ -40,7 +39,8 @@ export function usageOf(message: {
 		inputTokens,
 		outputTokens: usage.output,
 		cacheReadTokens: usage.cacheRead,
-		...(model ? { model } : {}),
+		// As the model list names it, so clients can look it up.
+		...(provider && model ? { model: modelSelectionId({ provider, id: model }) } : {}),
 	};
 }
 

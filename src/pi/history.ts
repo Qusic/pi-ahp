@@ -62,8 +62,8 @@ interface StoredMessage {
 	readonly stopReason?: string;
 	readonly errorMessage?: string;
 	readonly usage?: PiUsage;
+	readonly provider?: string;
 	readonly model?: string;
-	readonly responseModel?: string;
 	readonly command?: string;
 	readonly output?: string;
 }

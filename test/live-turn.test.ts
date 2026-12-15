@@ -263,9 +263,9 @@ describe("live turn", { skip: LIVE ? false : SKIP_REASON }, () => {
 			.map((part) => (part as { content: string }).content)
 			.join("");
 		assert.match(text, /PONG/i);
-		// Usage only arrives if `message_end` carried it, which is the path the
-		// mapper reads.
-		assert.ok(turn.usage?.outputTokens !== undefined, "no usage reported");
+		// Usage arrives only if pi's `message_end` carried it, along with the
+		// provider and model the mapper names it by.
+		assert.equal(turn.usage?.model, selection.id);
 
 		const live = sessions.get(sessionChannel);
 		assert.ok(live, "session should still be live");

@@ -102,6 +102,7 @@ describe("rebuilding a user-visible branch", () => {
 			manager.appendMessage({
 				role: "assistant",
 				content: [],
+				provider: "test",
 				model: "test-model",
 				stopReason,
 				usage,
@@ -113,7 +114,7 @@ describe("rebuilding a user-visible branch", () => {
 			inputTokens: 2103,
 			outputTokens: 20,
 			cacheReadTokens: 2000,
-			model: "test-model",
+			model: "test/test-model",
 		});
 	});
 

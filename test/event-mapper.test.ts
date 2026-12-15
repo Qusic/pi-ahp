@@ -52,7 +52,14 @@ const pi = {
 	assistantEnd: (usage?: PiUsage, stopReason: StopReason = "stop") =>
 		event({
 			type: "message_end",
-			message: { role: "assistant", content: [], stopReason, ...(usage ? { usage, model: "test-model" } : {}) },
+			message: {
+				role: "assistant",
+				content: [],
+				stopReason,
+				provider: "test",
+				model: "test-model",
+				...(usage ? { usage } : {}),
+			},
 		}),
 	text: (contentIndex: number, delta: string) =>
 		event({
@@ -652,11 +659,22 @@ describe("event mapper — tool calls", () => {
 });
 
 describe("event mapper — usage and schema", () => {
-	it("counts cached input as input", () => {
+	it("counts cached input as input and names the model as the model list does", () => {
 		const { state } = runTurn([
 			pi.agentStart(),
 			pi.assistantStart(),
-			pi.assistantEnd({ input: 3, output: 20, cacheRead: 2000, cacheWrite: 100 }),
+			event({
+				type: "message_end",
+				message: {
+					role: "assistant",
+					content: [],
+					stopReason: "stop",
+					provider: "test",
+					model: "test-model",
+					responseModel: "test-model-2026-01-01",
+					usage: { input: 3, output: 20, cacheRead: 2000, cacheWrite: 100 },
+				},
+			}),
 			pi.settled(),
 		]);
 
@@ -664,52 +682,7 @@ describe("event mapper — usage and schema", () => {
 			inputTokens: 2103,
 			outputTokens: 20,
 			cacheReadTokens: 2000,
-			model: "test-model",
-		});
-	});
-
-	it("keeps only the latest call's standard usage and responding model", () => {
-		const { state } = runTurn([
-			pi.agentStart(),
-			pi.assistantStart(),
-			event({
-				type: "message_end",
-				message: {
-					role: "assistant",
-					stopReason: "error",
-					model: "attempt-model",
-					usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0 },
-				},
-			}),
-			pi.agentEnd(true),
-			pi.agentStart(),
-			pi.assistantStart(),
-			event({
-				type: "message_end",
-				message: {
-					role: "assistant",
-					stopReason: "stop",
-					model: "requested-model",
-					responseModel: "served-model",
-					usage: {
-						input: 3,
-						output: 49,
-						cacheRead: 0,
-						cacheWrite: 2699,
-						reasoning: 20,
-						totalTokens: 2751,
-						cost: { input: 0.01, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
-					},
-				},
-			}),
-			pi.settled(),
-		]);
-
-		assert.deepEqual(state.turns[0]?.usage, {
-			inputTokens: 2702,
-			outputTokens: 49,
-			cacheReadTokens: 0,
-			model: "served-model",
+			model: "test/test-model",
 		});
 	});
 
@@ -730,7 +703,7 @@ describe("event mapper — usage and schema", () => {
 
 			assert.deepEqual(
 				state.turns[0]?.usage,
-				{ inputTokens: 2103, outputTokens: 20, cacheReadTokens: 2000, model: "test-model" },
+				{ inputTokens: 2103, outputTokens: 20, cacheReadTokens: 2000, model: "test/test-model" },
 				stopReason,
 			);
 		}
