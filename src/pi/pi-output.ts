@@ -18,20 +18,24 @@ export interface PiUsage {
 	readonly cacheWrite: number;
 }
 
-/** What one of pi's assistant messages used, and the model that answered. */
+/**
+ * What one of pi's assistant messages used, and the model that answered. Like
+ * pi's own context count, it leaves out a reply that was aborted, failed or
+ * reported no tokens.
+ */
 export function usageOf(message: {
-	readonly usage?: PiUsage;
 	readonly model?: string;
 	readonly responseModel?: string;
+	readonly stopReason?: string;
+	readonly usage?: PiUsage;
 }): UsageInfo | undefined {
-	const usage = message.usage;
-	if (!usage) {
-		return undefined;
-	}
+	const { stopReason, usage } = message;
+	if (!usage || stopReason === "aborted" || stopReason === "error") return undefined;
 	const model = message.responseModel ?? message.model;
 	// Clients take inputTokens as the whole prompt and cacheReadTokens as the
 	// cached part of it, while pi reports each kind of input separately.
 	const inputTokens = usage.input + usage.cacheRead + usage.cacheWrite;
+	if (inputTokens + usage.output === 0) return undefined;
 	return {
 		inputTokens,
 		outputTokens: usage.output,

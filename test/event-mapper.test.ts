@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { StopReason } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
 	ActionType,
@@ -48,7 +49,7 @@ const pi = {
 	agentEnd: (willRetry = false) => event({ type: "agent_end", messages: [], willRetry }),
 	settled: () => event({ type: "agent_settled" }),
 	assistantStart: () => event({ type: "message_start", message: { role: "assistant", content: [] } }),
-	assistantEnd: (usage?: PiUsage, stopReason: "stop" | "toolUse" = "stop") =>
+	assistantEnd: (usage?: PiUsage, stopReason: StopReason = "stop") =>
 		event({
 			type: "message_end",
 			message: { role: "assistant", content: [], stopReason, ...(usage ? { usage, model: "test-model" } : {}) },
@@ -710,6 +711,29 @@ describe("event mapper — usage and schema", () => {
 			cacheReadTokens: 0,
 			model: "served-model",
 		});
+	});
+
+	it("keeps the last counted usage when a reply is aborted, fails or reports no tokens", () => {
+		for (const [stopReason, usage] of [
+			["aborted", { input: 50, output: 5, cacheRead: 0, cacheWrite: 0 }],
+			["error", { input: 50, output: 5, cacheRead: 0, cacheWrite: 0 }],
+			["stop", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
+		] as const) {
+			const { state } = runTurn([
+				pi.agentStart(),
+				pi.assistantStart(),
+				pi.assistantEnd({ input: 3, output: 20, cacheRead: 2000, cacheWrite: 100 }, "toolUse"),
+				pi.assistantStart(),
+				pi.assistantEnd(usage, stopReason),
+				pi.settled(),
+			]);
+
+			assert.deepEqual(
+				state.turns[0]?.usage,
+				{ inputTokens: 2103, outputTokens: 20, cacheReadTokens: 2000, model: "test-model" },
+				stopReason,
+			);
+		}
 	});
 
 	it("emits only schema-conforming actions", () => {

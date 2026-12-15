@@ -92,37 +92,28 @@ describe("rebuilding a user-visible branch", () => {
 		);
 	});
 
-	it("restores only the latest call's standard usage and responding model", () => {
+	it("restores the last counted usage when a later reply is aborted", () => {
 		const manager = session();
 		user(manager, "token usage");
-		for (const [input, stopReason, responseModel] of [
-			[100, "error", "attempt-model"],
-			[3, "stop", "served-model"],
+		for (const [stopReason, usage] of [
+			["toolUse", { input: 3, output: 20, cacheRead: 2000, cacheWrite: 100 }],
+			["aborted", { input: 50, output: 5, cacheRead: 0, cacheWrite: 0 }],
 		] as const) {
 			manager.appendMessage({
 				role: "assistant",
 				content: [],
-				model: "requested-model",
-				responseModel,
+				model: "test-model",
 				stopReason,
-				usage: {
-					input,
-					output: 1,
-					cacheRead: 0,
-					cacheWrite: 10,
-					reasoning: 1,
-					totalTokens: input + 11,
-					cost: { input: 0.01, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
-				},
+				usage,
 				timestamp: 0,
 			} as never);
 		}
 
 		assert.deepEqual(rebuildHistoryFromSession(manager).turns[0]?.usage, {
-			inputTokens: 13,
-			outputTokens: 1,
-			cacheReadTokens: 0,
-			model: "served-model",
+			inputTokens: 2103,
+			outputTokens: 20,
+			cacheReadTokens: 2000,
+			model: "test-model",
 		});
 	});
 
