@@ -36,6 +36,7 @@ import { chatUri, sessionUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import { ChatDriver, type PiBackend } from "../src/pi/chat-driver.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
+import { compactionNotification } from "../src/pi/pi-output.ts";
 import { type BackendFactory, SessionRegistry } from "../src/pi/session-registry.ts";
 import { slashCommandItems } from "../src/pi/slash-commands.ts";
 import { serveWebSocket } from "../src/transport/websocket.ts";
@@ -63,6 +64,7 @@ class ScriptedBackend implements PiBackend {
 	steerOutcome: "queued" | "handled" | Error = "queued";
 	promptCalls = 0;
 	promptGate: Promise<void> | undefined;
+	compactionGate: Promise<void> | undefined;
 	aborts = 0;
 	selections = 0;
 	selectionGate: Promise<void> | undefined;
@@ -110,8 +112,16 @@ class ScriptedBackend implements PiBackend {
 
 	async compact(instructions: string | undefined): Promise<void> {
 		this.compactions.push(instructions);
+		this.emit(agentEvent({ type: "compaction_start", reason: "manual" }));
+		await this.compactionGate;
 		this.emit(
-			agentEvent({ type: "compaction_end", result: { summary: "compacted" }, aborted: false, willRetry: false }),
+			agentEvent({
+				type: "compaction_end",
+				reason: "manual",
+				result: { summary: "compacted" },
+				aborted: false,
+				willRetry: false,
+			}),
 		);
 	}
 
@@ -300,47 +310,6 @@ describe("chat driver", () => {
 		await eventually(`${turns} turns to finish`, () => !chatState().activeTurn && chatState().turns.length === turns);
 		return chatState();
 	}
-
-	it("runs a steered /compact only after the current turn, never as model input", async () => {
-		await startLongRunningTurn("first");
-		setPending(PendingMessageKind.Steering, "compact", "/compact keep the test results");
-		await eventually(
-			"the command is queued",
-			() => chatState().queuedMessages?.some(({ id }) => id === "compact") ?? false,
-		);
-		assert.deepEqual(backend.steers, []);
-		assert.deepEqual(backend.compactions, []);
-		backend.emit(agentEvent({ type: "agent_settled" }));
-		const state = await untilIdle(2);
-		assert.deepEqual(backend.prompts, ["long running"]);
-		assert.deepEqual(backend.compactions, ["keep the test results"]);
-		assert.match(JSON.stringify(state.turns[1]?.responseParts), /Conversation compacted/);
-	});
-
-	it("compacts when /compact is picked from completions, keeping its chip on the turn", async () => {
-		const [completion] = slashCommandItems([], { end: 4, query: "com" });
-		const attachment = must(completion?.attachment);
-		const message: Message = {
-			text: `${completion?.insertText}keep the test plan`,
-			origin: { kind: MessageKind.User },
-			// The client places the chip over the command it inserted.
-			attachments: [
-				{ ...attachment, range: { start: { line: 0, character: 0 }, end: { line: 0, character: "/compact".length } } },
-			],
-		};
-		fixture.client.dispatch(fixture.chatChannel, {
-			type: ActionType.ChatTurnStarted,
-			turnId: "picked",
-			startedAt: new Date().toISOString(),
-			message,
-		});
-		const state = await untilIdle(1);
-
-		assert.deepEqual(backend.compactions, ["keep the test plan"]);
-		assert.deepEqual(backend.prompts, []);
-		assert.deepEqual(state.turns[0]?.message.attachments, message.attachments);
-		assert.match(JSON.stringify(state.turns[0]?.responseParts), /Conversation compacted/);
-	});
 
 	it("creates the session's default chat and points defaultChat at it", async () => {
 		const session = fixture.host.store.get(fixture.sessionChannel) as SessionState;
@@ -622,6 +591,63 @@ describe("chat driver", () => {
 
 		await untilIdle(1);
 		assert.deepEqual(backend.prompts, ["long running"]);
+	});
+
+	it("runs a steered /compact only after the current turn, never as model input", async () => {
+		await startLongRunningTurn("first");
+		setPending(PendingMessageKind.Steering, "compact", "/compact keep the test results");
+		await fixture.client.ping();
+		assert.deepEqual(backend.steers, []);
+		assert.deepEqual(backend.compactions, []);
+
+		emit([agentEvent({ type: "agent_settled" })]);
+
+		const state = await untilIdle(2);
+		assert.deepEqual(backend.prompts, ["long running"]);
+		assert.deepEqual(backend.compactions, ["keep the test results"]);
+		assert.deepEqual(state.turns[1]?.responseParts, [compactionNotification()]);
+	});
+
+	it("keeps steering sent during a /compact editable and runs it after", async () => {
+		const compaction = Promise.withResolvers<void>();
+		backend.compactionGate = compaction.promise;
+		fixture.client.dispatch(fixture.chatChannel, userTurnStarted("compact", "/compact", new Date().toISOString()));
+		await eventually("the compaction to start", () => backend.compactions.length === 1);
+		setPending(PendingMessageKind.Steering, "during", "first draft");
+		await fixture.client.ping();
+		setPending(PendingMessageKind.Steering, "during", "after the compaction");
+		await fixture.client.ping();
+		assert.deepEqual(backend.steers, []);
+
+		compaction.resolve();
+
+		await untilIdle(2);
+		assert.deepEqual(backend.prompts, ["after the compaction"]);
+	});
+
+	it("compacts when /compact is picked from completions, keeping its chip on the turn", async () => {
+		const [completion] = slashCommandItems([], { end: 4, query: "com" });
+		const attachment = must(completion?.attachment);
+		const message: Message = {
+			text: `${completion?.insertText}keep the test plan`,
+			origin: { kind: MessageKind.User },
+			// The client places the chip over the command it inserted.
+			attachments: [
+				{ ...attachment, range: { start: { line: 0, character: 0 }, end: { line: 0, character: "/compact".length } } },
+			],
+		};
+		fixture.client.dispatch(fixture.chatChannel, {
+			type: ActionType.ChatTurnStarted,
+			turnId: "picked",
+			startedAt: new Date().toISOString(),
+			message,
+		});
+		const state = await untilIdle(1);
+
+		assert.deepEqual(backend.compactions, ["keep the test plan"]);
+		assert.deepEqual(backend.prompts, []);
+		assert.deepEqual(state.turns[0]?.message.attachments, message.attachments);
+		assert.deepEqual(state.turns[0]?.responseParts, [compactionNotification()]);
 	});
 
 	it("leaves pending input to the user after a failed turn", async () => {
