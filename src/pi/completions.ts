@@ -24,7 +24,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import { toPosixPath } from "../core/paths.ts";
-import { findSlashCommand, slashCommandItems } from "./slash-commands.ts";
+import { type ExtensionCommand, findSlashCommand, slashCommandItems } from "./slash-commands.ts";
 
 /** The character that opens a resource mention. */
 export const MENTION_TRIGGER = "@";
@@ -55,6 +55,8 @@ export interface CompletionServiceOptions {
 	readonly workingDirectoryFor: (chat: URI) => string | undefined;
 	/** What the chat's session lists; slash commands come from it. */
 	readonly customizationsFor?: (chat: URI) => readonly Customization[] | undefined;
+	/** The commands the chat's pi extensions registered, also offered after `/`. */
+	readonly extensionCommandsFor?: (chat: URI) => readonly ExtensionCommand[] | undefined;
 	readonly maxItems?: number;
 }
 
@@ -112,7 +114,13 @@ export class CompletionService {
 		const offset = params.offset ?? 0;
 		const command = findSlashCommand(text, offset);
 		if (command) {
-			return { items: slashCommandItems(this.#options.customizationsFor?.(params.channel) ?? [], command) };
+			return {
+				items: slashCommandItems(
+					this.#options.customizationsFor?.(params.channel) ?? [],
+					command,
+					this.#options.extensionCommandsFor?.(params.channel) ?? [],
+				),
+			};
 		}
 		const workingDirectory = this.#options.workingDirectoryFor(params.channel);
 		if (!workingDirectory) {

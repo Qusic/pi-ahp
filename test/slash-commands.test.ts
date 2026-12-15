@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { type Customization, CustomizationType, MessageAttachmentKind } from "@microsoft/agent-host-protocol";
-import { findSlashCommand, slashCommandItems } from "../src/pi/slash-commands.ts";
+import { type ExtensionCommand, findSlashCommand, slashCommandItems } from "../src/pi/slash-commands.ts";
 import { assertValid } from "./support/schema.ts";
 
 /** A package with a skill and two prompt templates, one named so pi cannot run it. */
@@ -75,6 +75,36 @@ describe("slash commands", () => {
 				},
 			},
 		]);
+		for (const item of items) assertValid("commands", "CompletionItem", item);
+	});
+
+	it("offers the commands pi's extensions registered, after the skills and templates they do not shadow", () => {
+		const extensions: ExtensionCommand[] = [
+			{ name: "rename", description: "Set the session name", path: "/ext/rename.ts" },
+			// pi runs the prompt template of this name instead, so it is not offered twice.
+			{ name: "fix", description: "Shadowed", path: "/ext/fix.ts" },
+			{ name: "two words", path: "/ext/bad.ts" },
+		];
+		const items = slashCommandItems(CUSTOMIZATIONS, { end: 1, query: "" }, extensions);
+
+		assert.deepEqual(
+			items.map((item) => item.insertText),
+			["/fix ", "/rename ", "/skill:review "],
+		);
+		const rename = items.find((item) => item.insertText === "/rename ");
+		assert.deepEqual(rename?.attachment, {
+			type: MessageAttachmentKind.Resource,
+			label: "/rename",
+			displayKind: "skill",
+			uri: "file:///ext/rename.ts",
+			_meta: { description: "Set the session name" },
+		});
+		const fix = items.find((item) => item.insertText === "/fix ")?.attachment;
+		assert.equal(fix && "uri" in fix ? fix.uri : undefined, "file:///demo/prompts/fix.md");
+		assert.deepEqual(
+			slashCommandItems(CUSTOMIZATIONS, { end: 3, query: "re" }, extensions).map((item) => item.insertText),
+			["/rename ", "/skill:review "],
+		);
 		for (const item of items) assertValid("commands", "CompletionItem", item);
 	});
 

@@ -44,6 +44,7 @@ import type { PiResources } from "./customizations.ts";
 import { TurnMapper } from "./event-mapper.ts";
 import { messageInputForPi } from "./message-input.ts";
 import type { TurnResult } from "./pi-output.ts";
+import type { ExtensionCommand } from "./slash-commands.ts";
 
 /**
  * The slice of a pi agent session this host needs.
@@ -82,6 +83,8 @@ export interface PiBackend {
 	currentSelection?(): ModelSelection | undefined;
 	/** The skills and prompt templates the agent loaded, its extensions' included once started. */
 	resources?(): PiResources;
+	/** The commands pi's extensions registered, once started. */
+	extensionCommands?(): ExtensionCommand[];
 	/**
 	 * Moves the conversation back to an earlier point.
 	 *
@@ -574,6 +577,11 @@ export class ChatDriver {
 	 * says which model and reasoning effort are in effect. Only the selection is
 	 * the host's; the rest of the draft is left as it is.
 	 */
+	/** The commands pi's extensions registered, or none before the agent starts. */
+	extensionCommands(): ExtensionCommand[] {
+		return this.#backend.extensionCommands?.() ?? [];
+	}
+
 	publishSelection(): void {
 		const selection = this.#backend.currentSelection?.();
 		if (!selection) {
