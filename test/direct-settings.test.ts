@@ -109,9 +109,10 @@ describe("listening message", () => {
 	});
 
 	it("keeps the token out of output that is not a terminal, such as a service log", () => {
-		const message = listeningMessage(endpoint, "secret-token", false, "/x/settings.json");
-		assert.equal(message.includes("secret-token"), false);
-		assert.equal(message, "pi-ahp listening on ws://127.0.0.1:32145?token=<token in /x/settings.json>");
+		assert.equal(
+			listeningMessage(endpoint, "secret-token", false, "/x/settings.json"),
+			"pi-ahp listening on ws://127.0.0.1:32145?token=<token in /x/settings.json>",
+		);
 	});
 
 	it("warns when there is no token, wherever the output goes", () => {
