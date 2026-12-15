@@ -14,6 +14,7 @@
  * @see https://microsoft.github.io/agent-host-protocol/specification/session-channel
  */
 
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -34,7 +35,7 @@ import {
 import { installDefaultChat, syncChatSummary } from "../channels/chat.ts";
 import { notifySessionAdded, notifySessionRemoved, notifySessionSummaryChanged } from "../channels/root.ts";
 import { aggregateSessionChats, initialSessionState, sessionSummaryOf } from "../channels/session.ts";
-import { chatUri, ROOT_CHANNEL, sessionIdFromUri } from "../core/channels.ts";
+import { chatUri, ROOT_CHANNEL, sessionIdFromUri, sessionUri } from "../core/channels.ts";
 import type { AhpHost, ChatTruncationRouter, SessionMetadataActionRouter } from "../core/host.ts";
 import { fileUriToPath } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
@@ -586,6 +587,43 @@ export class SessionRegistry {
 		this.#summaryBaselines.delete(uri);
 		notifySessionRemoved(this.#host, uri);
 		this.#bumpActiveSessions();
+	}
+
+	/**
+	 * Running turns, as the session and turn that each belongs to.
+	 *
+	 * What a restart cuts off: `pi-ahp restart` records these before the host
+	 * stops, so the next host can resume them.
+	 */
+	runningTurns(): { sessionId: string; turnId: string }[] {
+		const running: { sessionId: string; turnId: string }[] = [];
+		for (const session of this.#sessions.values()) {
+			const turn = (this.#host.store.get(session.chatChannel) as ChatState | undefined)?.activeTurn;
+			if (turn) running.push({ sessionId: session.sessionId, turnId: turn.id });
+		}
+		return running;
+	}
+
+	/**
+	 * Starts a turn the host itself sends, as a client's turn would start.
+	 *
+	 * The session must be loaded; an idle chat takes the message as a new turn,
+	 * and a chat already running one does not.
+	 */
+	async startHostTurn(sessionId: string, message: Message): Promise<boolean> {
+		const session = this.#sessions.get(sessionUri(sessionId));
+		if (!session) return false;
+		const chat = this.#host.store.get(session.chatChannel) as ChatState | undefined;
+		if (!chat || chat.activeTurn) return false;
+		const action: StateAction = {
+			type: ActionType.ChatTurnStarted,
+			turnId: `turn-${randomUUID()}`,
+			startedAt: new Date().toISOString(),
+			message,
+		};
+		this.#host.dispatchServerAction(session.chatChannel, action);
+		await this.#routeClientAction(session.chatChannel, action);
+		return true;
 	}
 
 	// ── Backend attachment ──────────────────────────────────────────────────

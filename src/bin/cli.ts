@@ -4,6 +4,7 @@
  */
 
 import { listeningMessage, loadDirectListenerSettings, SettingsError } from "../host/direct-settings.ts";
+import { requestRestart } from "../host/restart.ts";
 import { closeOnSignal, startHost, VERSION } from "../host/serve.ts";
 
 function log(message: string): void {
@@ -23,10 +24,26 @@ async function main(): Promise<void> {
 				`pi-ahp v${VERSION}`,
 				"",
 				"Usage: pi-ahp [--port <n>] [--host <addr>] [--cwd <path>] [--verbose]",
+				"       pi-ahp restart",
+				"",
+				"restart stops the running host so its service manager starts it again,",
+				"and the new host resumes the sessions that had a turn running.",
 				"",
 				"Direct-listener settings persist at ~/.pi/ahp/settings.json; the",
 				"port and token are generated on first run.",
 			].join("\n"),
+		);
+		return;
+	}
+
+	if (args[0] === "restart") {
+		const result = await requestRestart();
+		if (!result.ok) {
+			log(`pi-ahp: ${result.reason}`);
+			process.exit(1);
+		}
+		log(
+			`pi-ahp: host ${result.pid} stopped; its service manager starts the next one, which resumes interrupted sessions`,
 		);
 		return;
 	}

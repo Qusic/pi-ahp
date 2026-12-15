@@ -5,7 +5,7 @@
 
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { CreateSessionParams, ModelSelection, SessionState, URI } from "@microsoft/agent-host-protocol";
+import type { CreateSessionParams, Message, ModelSelection, SessionState, URI } from "@microsoft/agent-host-protocol";
 import { installRootChannel } from "../channels/root.ts";
 import { sessionUri } from "../core/channels.ts";
 import { AhpHost, type HostOptions } from "../core/host.ts";
@@ -53,6 +53,11 @@ export interface PiHost {
 	readonly catalogue: PiSessionCatalogue;
 	readonly changesets: ChangesetService;
 	readonly watches: ResourceWatchService;
+	/**
+	 * Loads each session and starts `message` as a new turn in it, unless one
+	 * is already running. Resolves with the sessions it started a turn in.
+	 */
+	startTurns(sessionIds: readonly string[], message: Message): Promise<string[]>;
 	/**
 	 * Stops what the host started, every session's backend included. Call it
 	 * once no client can reach the host, or one could start another backend.
@@ -224,6 +229,18 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		catalogue,
 		changesets,
 		watches,
+		async startTurns(sessionIds, message) {
+			const started: string[] = [];
+			for (const id of sessionIds) {
+				try {
+					if (!(await sessionHydrator.hydrate(sessionUri(id)))) continue;
+					if (await sessions.startHostTurn(id, message)) started.push(id);
+				} catch (error) {
+					options.log?.(`could not start a turn in ${id}: ${String(error)}`);
+				}
+			}
+			return started;
+		},
 		async close() {
 			terminals.shutdown();
 			webhooks.dispose();

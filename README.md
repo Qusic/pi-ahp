@@ -51,6 +51,14 @@ pi-ahp --host 127.0.0.1 --port 31546
 
 Enter the printed URL in any AHP client. When the output is not a terminal, as when a service writes it to a log file, the URL leaves the token out; copy it from `settings.json`. The direct listener is bring-your-own-network: reach it through Tailscale, SSH port forwarding, a reverse proxy, or any other network you manage. Keep the connection token enabled whenever the listener is reachable beyond localhost.
 
+When `pi-ahp` runs under a service manager that starts it again after it exits, such as launchd's `KeepAlive` or systemd's `Restart=always`, restart it with:
+
+```sh
+pi-ahp restart
+```
+
+The new host sends each session that had a turn running a system notification as a new turn, so the agent picks up where it was cut off. Stopping the host any other way, with a signal, Ctrl+C or a crash, resumes nothing.
+
 `pi-ahp-tunnel` instead creates or reuses a Microsoft Dev Tunnel for clients that support it, including VS Code and Agent Console. It requires the [`devtunnel` CLI](https://aka.ms/devtunnels/download) and does not use the direct-listener settings:
 
 ```sh

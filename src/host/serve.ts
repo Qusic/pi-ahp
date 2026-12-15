@@ -9,6 +9,7 @@ import { MetadataStore } from "../pi/metadata-store.ts";
 import { createDefaultPiSessionStorage } from "../pi/session-storage.ts";
 import { type RunningServer, serveWebSocket } from "../transport/websocket.ts";
 import { createPiHost } from "./pi-host.ts";
+import { RESTART_SIGNAL, RESUME_MESSAGE, takeResumeRecord, writeHostPid, writeResumeRecord } from "./restart.ts";
 
 /**
  * Read from the manifest rather than restated here.
@@ -34,7 +35,12 @@ export interface ServeOptions {
 	readonly log?: ((message: string) => void) | undefined;
 }
 
-export async function startHost(options: ServeOptions): Promise<RunningServer> {
+/** A running host, and the sessions with a turn running in it. */
+export interface RunningHost extends RunningServer {
+	runningSessions(): string[];
+}
+
+export async function startHost(options: ServeOptions): Promise<RunningHost> {
 	const metadata = new MetadataStore(getAhpDir());
 	const piHost = await createPiHost({
 		serverInfo: { name: NAME, version: VERSION },
@@ -51,8 +57,18 @@ export async function startHost(options: ServeOptions): Promise<RunningServer> {
 		...(options.connectionToken ? { connectionToken: options.connectionToken } : {}),
 		...(options.log ? { log: options.log } : {}),
 	});
+	// Turns the restart before this one cut off. Clients reconnect on their
+	// own; a resumed turn reaches them like any other once they do.
+	const resume = takeResumeRecord(getAhpDir(), Date.now(), options.log);
+	if (resume.length > 0) {
+		void piHost.startTurns(resume, RESUME_MESSAGE).then((started) => {
+			options.log?.(`resumed ${started.length} of ${resume.length} interrupted session(s)`);
+		});
+	}
+
 	return {
 		...server,
+		runningSessions: () => [...new Set(piHost.sessions.runningTurns().map((turn) => turn.sessionId))],
 		async close() {
 			await server.close();
 			// Once no client is left to start another session's backend.
@@ -61,15 +77,36 @@ export async function startHost(options: ServeOptions): Promise<RunningServer> {
 	};
 }
 
-/** Closes `server` on SIGINT/SIGTERM; a second signal exits without waiting. */
-export function closeOnSignal(server: RunningServer): void {
+/**
+ * Closes `server` on SIGINT/SIGTERM; a second signal exits without waiting.
+ *
+ * With a running host, `pi-ahp restart`'s signal closes it the same way,
+ * after recording the sessions with a running turn for the next host to resume.
+ */
+export function closeOnSignal(server: RunningServer | RunningHost, directory: string = getAhpDir()): void {
 	let closing = false;
+	const forgetPid = "runningSessions" in server ? writeHostPid(directory) : undefined;
 	const shutdown = (): void => {
 		// Closing waits for extensions to shut down, and one can hold it up.
 		if (closing) process.exit(1);
 		closing = true;
-		void server.close().then(() => process.exit(0));
+		void server.close().then(() => {
+			forgetPid?.();
+			process.exit(0);
+		});
 	};
 	process.on("SIGINT", shutdown);
 	process.on("SIGTERM", shutdown);
+	if ("runningSessions" in server) {
+		process.on(RESTART_SIGNAL, () => {
+			if (!closing) {
+				try {
+					writeResumeRecord(server.runningSessions(), directory);
+				} catch (error) {
+					process.stderr.write(`pi-ahp: could not record the sessions to resume: ${String(error)}\n`);
+				}
+			}
+			shutdown();
+		});
+	}
 }
