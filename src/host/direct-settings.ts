@@ -114,14 +114,14 @@ function writeSettings(settings: DirectListenerSettings, path: string = getSetti
 export function listeningMessage(
 	endpoint: { host: string; port: number },
 	token: string | null,
-	toTerminal: boolean,
+	output: { readonly isTTY?: boolean },
 	settingsPath: string = getSettingsPath(),
 ): string {
 	const url = `ws://${endpoint.host}:${endpoint.port}`;
 	if (token === null) {
 		return `pi-ahp listening on ${url} (no token — anyone who can reach ${endpoint.host} can drive the agent)`;
 	}
-	return toTerminal
+	return output.isTTY
 		? `pi-ahp listening on ${url}?token=${token}`
 		: `pi-ahp listening on ${url}?token=<token in ${settingsPath}>`;
 }

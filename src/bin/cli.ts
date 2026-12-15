@@ -43,7 +43,7 @@ async function main(): Promise<void> {
 		...(verbose ? { log } : {}),
 	});
 
-	log(listeningMessage(server, settings.token, process.stderr.isTTY === true));
+	log(listeningMessage(server, settings.token, process.stderr));
 	log(`working directory: ${workingDirectory}`);
 
 	closeOnSignal(server);

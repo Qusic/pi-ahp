@@ -103,21 +103,28 @@ describe("listening message", () => {
 
 	it("prints the whole URL in a terminal, for the user to copy", () => {
 		assert.equal(
-			listeningMessage(endpoint, "secret-token", true, "/x/settings.json"),
+			listeningMessage(endpoint, "secret-token", { isTTY: true }, "/x/settings.json"),
 			"pi-ahp listening on ws://127.0.0.1:32145?token=secret-token",
 		);
 	});
 
 	it("keeps the token out of output that is not a terminal, such as a service log", () => {
 		assert.equal(
-			listeningMessage(endpoint, "secret-token", false, "/x/settings.json"),
+			listeningMessage(endpoint, "secret-token", {}, "/x/settings.json"),
 			"pi-ahp listening on ws://127.0.0.1:32145?token=<token in /x/settings.json>",
 		);
 	});
 
 	it("warns when there is no token, wherever the output goes", () => {
-		for (const toTerminal of [true, false]) {
-			assert.match(listeningMessage(endpoint, null, toTerminal), /no token — anyone who can reach 127\.0\.0\.1/u);
+		for (const { name, output } of [
+			{ name: "a terminal", output: { isTTY: true } },
+			{ name: "a log", output: {} },
+		]) {
+			assert.equal(
+				listeningMessage(endpoint, null, output),
+				"pi-ahp listening on ws://127.0.0.1:32145 (no token — anyone who can reach 127.0.0.1 can drive the agent)",
+				name,
+			);
 		}
 	});
 });
