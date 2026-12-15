@@ -12,9 +12,10 @@ import {
 
 /** Token counts pi reports for one assistant message. */
 export interface PiUsage {
-	readonly input?: number;
-	readonly output?: number;
-	readonly cacheRead?: number;
+	readonly input: number;
+	readonly output: number;
+	readonly cacheRead: number;
+	readonly cacheWrite: number;
 }
 
 /** What one of pi's assistant messages used, and the model that answered. */
@@ -28,10 +29,13 @@ export function usageOf(message: {
 		return undefined;
 	}
 	const model = message.responseModel ?? message.model;
+	// Clients take inputTokens as the whole prompt and cacheReadTokens as the
+	// cached part of it, while pi reports each kind of input separately.
+	const inputTokens = usage.input + usage.cacheRead + usage.cacheWrite;
 	return {
-		...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
-		...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
-		...(usage.cacheRead !== undefined ? { cacheReadTokens: usage.cacheRead } : {}),
+		inputTokens,
+		outputTokens: usage.output,
+		cacheReadTokens: usage.cacheRead,
 		...(model ? { model } : {}),
 	};
 }

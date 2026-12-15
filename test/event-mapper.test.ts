@@ -23,7 +23,7 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
 import { TurnMapper } from "../src/pi/event-mapper.ts";
-import { COMPACTION_NOTICE } from "../src/pi/pi-output.ts";
+import { COMPACTION_NOTICE, type PiUsage } from "../src/pi/pi-output.ts";
 import { userTurnStarted } from "./support/actions.ts";
 import { must, turnError } from "./support/assertions.ts";
 import { ONE_PIXEL_PNG } from "./support/images.ts";
@@ -48,7 +48,7 @@ const pi = {
 	agentEnd: (willRetry = false) => event({ type: "agent_end", messages: [], willRetry }),
 	settled: () => event({ type: "agent_settled" }),
 	assistantStart: () => event({ type: "message_start", message: { role: "assistant", content: [] } }),
-	assistantEnd: (usage?: Record<string, number>, stopReason: "stop" | "toolUse" = "stop") =>
+	assistantEnd: (usage?: PiUsage, stopReason: "stop" | "toolUse" = "stop") =>
 		event({
 			type: "message_end",
 			message: { role: "assistant", content: [], stopReason, ...(usage ? { usage, model: "test-model" } : {}) },
@@ -651,19 +651,18 @@ describe("event mapper — tool calls", () => {
 });
 
 describe("event mapper — usage and schema", () => {
-	it("carries token usage onto the turn", () => {
+	it("counts cached input as input", () => {
 		const { state } = runTurn([
 			pi.agentStart(),
 			pi.assistantStart(),
-			pi.text(0, "hi"),
-			pi.assistantEnd({ input: 100, output: 20, cacheRead: 5 }),
+			pi.assistantEnd({ input: 3, output: 20, cacheRead: 2000, cacheWrite: 100 }),
 			pi.settled(),
 		]);
 
 		assert.deepEqual(state.turns[0]?.usage, {
-			inputTokens: 100,
+			inputTokens: 2103,
 			outputTokens: 20,
-			cacheReadTokens: 5,
+			cacheReadTokens: 2000,
 			model: "test-model",
 		});
 	});
@@ -678,7 +677,7 @@ describe("event mapper — usage and schema", () => {
 					role: "assistant",
 					stopReason: "error",
 					model: "attempt-model",
-					usage: { input: 100, output: 20, cacheRead: 5 },
+					usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0 },
 				},
 			}),
 			pi.agentEnd(true),
@@ -706,7 +705,7 @@ describe("event mapper — usage and schema", () => {
 		]);
 
 		assert.deepEqual(state.turns[0]?.usage, {
-			inputTokens: 3,
+			inputTokens: 2702,
 			outputTokens: 49,
 			cacheReadTokens: 0,
 			model: "served-model",
@@ -722,7 +721,7 @@ describe("event mapper — usage and schema", () => {
 			pi.toolStart(2, "tc-1", "read"),
 			pi.toolDelta(2, '{"path":"a"}'),
 			pi.toolEnd(2, "tc-1", "read", { path: "a" }),
-			pi.assistantEnd({ input: 1, output: 2, cacheRead: 0 }, "toolUse"),
+			pi.assistantEnd({ input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, "toolUse"),
 			pi.execEnd("tc-1", "read", "contents"),
 			pi.settled(),
 		]);

@@ -46,7 +46,7 @@ export function writeSessionFixture(root: string, id: string, cwd: string, inclu
 				{ type: "thinking", thinking: "I should read it." },
 				{ type: "toolCall", id: "tc-1", name: "read", arguments: { path: "note.txt" } },
 			],
-			usage: { input: 10, output: 5, cacheRead: 0 },
+			usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
 			provider: "fixture",
 			model: "test-model",
 			timestamp: 0,

@@ -119,7 +119,7 @@ describe("rebuilding a user-visible branch", () => {
 		}
 
 		assert.deepEqual(rebuildHistoryFromSession(manager).turns[0]?.usage, {
-			inputTokens: 3,
+			inputTokens: 13,
 			outputTokens: 1,
 			cacheReadTokens: 0,
 			model: "served-model",
