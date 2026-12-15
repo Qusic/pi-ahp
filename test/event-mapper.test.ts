@@ -645,6 +645,36 @@ describe("event mapper — tool calls", () => {
 		assert.equal((part as { toolCall: { status: string } }).toolCall.status, ToolCallStatus.Cancelled);
 	});
 
+	it("shows an image a tool returned", () => {
+		const { actions, state } = runTurn([
+			pi.agentStart(),
+			pi.assistantStart(),
+			pi.toolStart(0, "tc-1", "read"),
+			pi.toolEnd(0, "tc-1", "read", { path: "pixel.png" }),
+			pi.assistantEnd(undefined, "toolUse"),
+			event({
+				type: "tool_execution_end",
+				toolCallId: "tc-1",
+				toolName: "read",
+				result: {
+					content: [
+						{ type: "text", text: "Read image file [image/png]" },
+						{ type: "image", data: ONE_PIXEL_PNG, mimeType: "image/png" },
+					],
+				},
+				isError: false,
+			}),
+			pi.settled(),
+		]);
+
+		const part = must(state.turns[0]).responseParts.find((p) => p.kind === ResponsePartKind.ToolCall);
+		assert.deepEqual((part as { toolCall: { content?: unknown } }).toolCall.content, [
+			{ type: "text", text: "Read image file [image/png]" },
+			{ type: "embeddedResource", data: ONE_PIXEL_PNG, contentType: "image/png" },
+		]);
+		assertValid("actions", "StateAction", must(actions.find((a) => a.type === ActionType.ChatToolCallComplete)));
+	});
+
 	it("ignores tool events for a call it never saw", () => {
 		const mapper = new TurnMapper(TURN, 0);
 		const actions = mapper.handle(pi.execEnd("unknown", "bash", "x"));
