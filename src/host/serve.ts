@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { getAhpDir } from "../core/ahp-dir.ts";
 import { pathToFileUri } from "../core/uri.ts";
 import { MetadataStore } from "../pi/metadata-store.ts";
+import { loadSandboxConfig } from "../pi/sandbox-config.ts";
 import { createDefaultPiSessionStorage } from "../pi/session-storage.ts";
 import { type RunningServer, serveWebSocket } from "../transport/websocket.ts";
 import { createPiHost } from "./pi-host.ts";
@@ -42,6 +43,7 @@ export async function startHost(options: ServeOptions): Promise<RunningServer> {
 		workingDirectory: options.workingDirectory,
 		sessionStorage: createDefaultPiSessionStorage(metadata),
 		metadata,
+		sandboxes: loadSandboxConfig(),
 		...(options.log ? { log: options.log } : {}),
 	});
 

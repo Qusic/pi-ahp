@@ -39,6 +39,7 @@ import {
 	type URI,
 } from "@microsoft/agent-host-protocol";
 import type { AhpHost } from "../core/host.ts";
+import type { ClientTools } from "./client-tools.ts";
 import { type CompactCommand, parseCompact } from "./compact-command.ts";
 import type { PiResources } from "./customizations.ts";
 import { TurnMapper } from "./event-mapper.ts";
@@ -94,6 +95,11 @@ export interface PiBackend {
 	 * different history.
 	 */
 	truncate?(entryId: string): Promise<boolean>;
+	/**
+	 * Renames the session, for a backend that owns the session file. Absent:
+	 * the host appends the name itself, sharing the file with an in-process pi.
+	 */
+	setSessionName?(name: string): Promise<void>;
 }
 
 export interface ChatDriverOptions {
@@ -101,6 +107,8 @@ export interface ChatDriverOptions {
 	readonly chatChannel: URI;
 	readonly backend: PiBackend;
 	readonly workingDirectory?: string;
+	/** Tells the turn which tool calls an active client runs. */
+	readonly clientTools?: ClientTools;
 	/** Reports a name already recorded by pi, even when no turn is active. */
 	readonly onSessionNameChanged?: (name: string | undefined) => void;
 	/** Called with a turn id once that turn has finished, to anchor truncation. */
@@ -128,6 +136,7 @@ export class ChatDriver {
 	readonly #backend: PiBackend;
 	/** Used to render tool paths relative to the workspace in activity strings. */
 	readonly #workingDirectory: string | undefined;
+	readonly #clientTools: ClientTools | undefined;
 	readonly #recordTurnAnchor: ((turnId: string) => void) | undefined;
 	readonly #log: ((message: string) => void) | undefined;
 	readonly #unsubscribe: () => void;
@@ -159,6 +168,7 @@ export class ChatDriver {
 		this.#chatChannel = options.chatChannel;
 		this.#backend = options.backend;
 		this.#workingDirectory = options.workingDirectory;
+		this.#clientTools = options.clientTools;
 		this.#recordTurnAnchor = options.recordTurnAnchor;
 		this.#log = options.log;
 		this.#unsubscribe = options.backend.subscribe((event) => {
@@ -245,6 +255,16 @@ export class ChatDriver {
 		}
 	}
 
+	/** Sends a rename to a backend that writes the session file itself; undefined when the host writes it. */
+	renameSession(name: string): Promise<void> | undefined {
+		return this.#backend.setSessionName?.(name);
+	}
+
+	/** Whether the backend can move the conversation back to an earlier entry. */
+	get canTruncate(): boolean {
+		return this.#backend.truncate !== undefined;
+	}
+
 	/** Asks the agent to move its conversation back to `entryId`. */
 	truncate(entryId: string): Promise<boolean> {
 		return this.#track(this.#backend.truncate?.(entryId) ?? Promise.resolve(false));
@@ -329,6 +349,12 @@ export class ChatDriver {
 			mapper: new TurnMapper(turnId, Date.now(), {
 				...(this.#workingDirectory ? { workingDirectory: this.#workingDirectory } : {}),
 				takeSteering: () => this.#takeInjectedSteering(),
+				...(this.#clientTools
+					? {
+							clientCall: (name: string) => this.#clientTools?.clientCall(name),
+							completedByClient: (id: string) => this.#clientTools?.takeClientCompletion(id) ?? false,
+						}
+					: {}),
 			}),
 			compact: parseCompact(message.text),
 			abort: new AbortController(),

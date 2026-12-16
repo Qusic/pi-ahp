@@ -110,7 +110,9 @@ The following is a high-level mapping to the [official AHP specification](https:
 | Changeset views                          |   🟢   | Latest commit and uncommitted changes in Git workspaces                             |
 | Persistent session read/archive controls |   🟢   | Host-owned metadata outside pi session files                                        |
 | Customizations                           |   🟢   | pi's skills and prompt templates, read-only, with `/` completions                   |
-| Tool catalogue and client tools          |   🟡   | Show available pi tools and let connected clients contribute tools                  |
+| Client tools                             |   🟢   | Tools an active client provides, run by that client; no reconnect grace period      |
+| Sandboxed sessions                       |   🟢   | pi in a sandbox over RPC; see [Sandboxed sessions](#sandboxed-sessions)             |
+| Tool catalogue                           |   🟡   | Show available pi tools                                                             |
 | Terminal command detection               |   🟡   | Group terminal output by command and exit status                                    |
 | Multiple chats or working directories    |   🔴   | A pi session has one active branch and cwd; branches are not simultaneous AHP chats |
 | Custom agents                            |   🔴   | pi sub-agents are extension tools rather than selectable agents                     |
@@ -122,6 +124,31 @@ The following is a high-level mapping to the [official AHP specification](https:
 | Automations and automation runs          |   🔴   | pi has no scheduler or automation-run model                                         |
 | AHP protected-resource authentication    |   🔴   | pi manages model-provider credentials itself                                        |
 | OTLP telemetry channels                  |   🔴   | pi does not provide host telemetry as OTLP                                          |
+
+### Sandboxed sessions
+
+A session can run its pi in a sandbox instead of the host process. The host stays outside, owns the AHP connection, and drives `pi --mode rpc` inside the sandbox. Sandboxes are listed in `~/.pi/ahp/sandboxes.json`; without that file nothing changes.
+
+```json
+{
+	"endpoint": { "port": 55370 },
+	"sandboxes": { "work": { "sbx": "pi-work" } },
+	"toolPolicies": {
+		"review": {
+			"deny": ["*create_agent"],
+			"arguments": { "*send_agent_prompt": { "agentId": ["Reviewer", "Planner"] } }
+		}
+	}
+}
+```
+
+- **Choosing a sandbox.** `resolveSessionConfig` offers `sandbox` and `toolPolicy` properties when the file lists any. The choice is saved with the session; a restarted host reopens it in the same sandbox and refuses to run it here if that sandbox is no longer configured.
+- **Launchers.** `{ "sbx": "<name>" }` uses a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) through `sbx exec`. `{ "command": [...] }` takes any argv prefix that runs `pi`; `{cwd}` becomes the session's working directory and `{env}` one `-e NAME` per variable.
+- **Mounts.** The sandbox must see the session's working directory and pi's session directory (`~/.pi/agent/sessions`) at the same paths as the host, for example `sbx create pi <workspace> ~/.pi/agent/sessions:~/.pi/agent/sessions`. pi in the sandbox writes the session file; the host reads it after each turn and sends renames to pi rather than writing them itself.
+- **Client tools.** The sandboxed pi reaches the session's client tools through an MCP endpoint on the host, with a token for that session alone. Allow it in the sandbox's network policy, for example `sbx policy allow network localhost:55370 --sandbox pi-work`. The host listens on all interfaces when sandboxes are configured, and only for sandboxed sessions.
+- **Tool rules.** A `toolPolicies` entry allows and denies client tools by name pattern (`*` matches anything) and limits named arguments to listed values. A session is held to one with the `toolPolicy` config property. The rules bind only in a sandbox: a session on the host can reach anything the host can.
+- **Context.** A client can pass `config.context`, a map of names to strings, when it creates a session. pi in the sandbox sees each as `PI_AHP_CTX_<NAME>`, with `PI_AHP_SESSION_ID`. Context informs the agent; it never changes its rules.
+- **Not supported in a sandbox:** truncation, which pi's RPC mode has no command for, and extension dialogs, which are answered as cancelled. Models come from the sandbox's own pi configuration; a model it lacks leaves the current one.
 
 ### Webhooks
 

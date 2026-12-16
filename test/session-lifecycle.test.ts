@@ -307,7 +307,7 @@ describe("session lifecycle", () => {
 		assert.equal((harness.host.store.get(sessionUri(id)) as SessionState).title, "Renamed from VS Code");
 	});
 
-	it("declines VS Code's active client without blocking session creation", async () => {
+	it("takes VS Code's active client at creation, and lets it update and leave", async () => {
 		const clientId = nextClientId();
 		const client = await harness.connect();
 		await client.request("initialize", {
@@ -319,13 +319,14 @@ describe("session lifecycle", () => {
 		const uri = sessionUri(randomUUID());
 		const activeClient = { clientId, tools: [] };
 
-		// VS Code supplies this eagerly. It is ignored rather than making an
-		// otherwise usable session fail.
+		// VS Code claims the role eagerly when it creates a session.
 		await client.request("createSession", { channel: uri, activeClient });
 		await client.subscribe(uri);
+		assert.deepEqual((harness.host.store.get(uri) as SessionState).activeClients, [activeClient]);
 
+		const updated = { clientId, displayName: "VS Code", tools: [{ name: "runTests" }] };
 		for (const action of [
-			{ type: ActionType.SessionActiveClientSet, activeClient },
+			{ type: ActionType.SessionActiveClientSet, activeClient: updated },
 			{ type: ActionType.SessionActiveClientRemoved, clientId },
 		] as const) {
 			const events = client.attachSubscription(uri);
@@ -333,10 +334,24 @@ describe("session lifecycle", () => {
 			const event = await nextEvent(events, (candidate) => candidate.type === "action");
 			const envelope = event.params as { action?: { type?: string }; rejectionReason?: string };
 			assert.equal(envelope.action?.type, action.type);
-			assert.equal(envelope.rejectionReason, "This host does not accept active clients");
+			assert.equal(envelope.rejectionReason, undefined);
+			if (action.type === ActionType.SessionActiveClientSet) {
+				assert.deepEqual((harness.host.store.get(uri) as SessionState).activeClients, [updated]);
+			}
 		}
 
 		assert.deepEqual((harness.host.store.get(uri) as SessionState).activeClients, []);
+	});
+
+	it("refuses to create a session for another client's active-client entry", async () => {
+		const client = await harness.connect();
+		await client.initialize({ clientId: nextClientId(), protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS] });
+		const uri = sessionUri(randomUUID());
+		await assert.rejects(
+			client.request("createSession", { channel: uri, activeClient: { clientId: "someone-else", tools: [] } }),
+			/its own active-client entry/,
+		);
+		assert.equal(harness.host.store.has(uri), false);
 	});
 });
 

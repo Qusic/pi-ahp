@@ -35,6 +35,7 @@ import {
 	ResponsePartKind,
 	type StateAction,
 	ToolCallConfirmationReason,
+	type ToolCallContributor,
 } from "@microsoft/agent-host-protocol";
 import {
 	COMPACTING_ACTIVITY,
@@ -72,6 +73,9 @@ interface AssistantDelta {
 	readonly content?: string;
 	readonly toolCall?: { id?: string; name?: string; arguments?: unknown };
 	readonly partial?: { content?: unknown[] };
+	/** pi's RPC and JSON modes drop `partial` and put a starting call's id and name here instead. */
+	readonly id?: string;
+	readonly toolName?: string;
 	readonly error?: { errorMessage?: string; stopReason?: string };
 }
 
@@ -91,6 +95,14 @@ export interface TurnMapperOptions {
 	readonly workingDirectory?: string;
 	/** The pending entry an injected user message delivers, if any; its turn then starts from that entry. */
 	readonly takeSteering?: () => PendingMessage | undefined;
+	/** The client that runs a tool, when an active client provides it, and the tool's own name. */
+	readonly clientCall?: (
+		toolName: string,
+	) =>
+		| { readonly contributor: ToolCallContributor; readonly toolName: string; readonly displayName: string }
+		| undefined;
+	/** Whether the owning client already reported a call's result. */
+	readonly completedByClient?: (toolCallId: string) => boolean;
 }
 
 /** One assistant message as it streams. Its content indices start again at 0. */
@@ -114,6 +126,9 @@ interface TurnInFlight {
 	reasoning: ReasoningRun | undefined;
 	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
 	readonly liveToolCalls: Map<string, string>;
+	/** Calls an active client runs: the client reports their progress and result, not pi. */
+	readonly clientToolCalls: Set<string>;
+	readonly awaitingExecution: Map<string, Extract<StateAction, { type: ActionType.ChatToolCallReady }>>;
 	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
 	result: TurnResult;
 }
@@ -130,6 +145,8 @@ function turnInFlight(id: string, startedAt: number): TurnInFlight {
 		message: messageInFlight(),
 		reasoning: undefined,
 		liveToolCalls: new Map(),
+		clientToolCalls: new Set(),
+		awaitingExecution: new Map(),
 		result: { outcome: "complete" },
 	};
 }
@@ -461,7 +478,9 @@ export class TurnMapper {
 
 	#onToolCallStart(delta: AssistantDelta): StateAction[] {
 		const contentIndex = delta.contentIndex ?? 0;
-		const block = delta.partial?.content?.[contentIndex] as { id?: string; name?: string } | undefined;
+		const block =
+			(delta.partial?.content?.[contentIndex] as { id?: string; name?: string } | undefined) ??
+			(delta.id ? { id: delta.id, ...(delta.toolName ? { name: delta.toolName } : {}) } : undefined);
 		const toolCallId = block?.id;
 		if (!toolCallId) {
 			// Without an id there is nothing to correlate later; wait for the
@@ -469,15 +488,18 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
-		const toolName = block.name ?? "tool";
+		const piName = block.name ?? "tool";
+		const client = this.#options.clientCall?.(piName);
+		if (client) this.#turn.clientToolCalls.add(toolCallId);
 		return [
 			...this.#endReasoning(),
 			{
 				type: ActionType.ChatToolCallStart,
 				turnId: this.turnId,
 				toolCallId,
-				toolName,
-				displayName: toolName,
+				toolName: client?.toolName ?? piName,
+				displayName: client?.displayName ?? piName,
+				...(client ? { contributor: client.contributor } : {}),
 			},
 		];
 	}
@@ -523,27 +545,38 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
-		const { invocationMessage, toolInput, finished } = toolCallDescription(
+		const described = toolCallDescription(
 			delta.toolCall?.name ?? "tool",
 			delta.toolCall?.arguments,
 			this.#options.workingDirectory,
 		);
+		const { invocationMessage, finished } = described;
+		// The client running a client tool reads its arguments from `toolInput`, as JSON.
+		const toolInput = this.#turn.clientToolCalls.has(toolCallId)
+			? JSON.stringify(delta.toolCall?.arguments ?? {})
+			: described.toolInput;
 		this.#turn.liveToolCalls.set(toolCallId, finished);
-		return [
-			{
-				type: ActionType.ChatToolCallReady,
-				turnId: this.turnId,
-				toolCallId,
-				invocationMessage,
-				...(toolInput !== undefined ? { toolInput } : {}),
-				confirmed: ToolCallConfirmationReason.Setting,
-			},
-		];
+		const ready = {
+			type: ActionType.ChatToolCallReady,
+			turnId: this.turnId,
+			toolCallId,
+			invocationMessage,
+			...(toolInput !== undefined ? { toolInput } : {}),
+			confirmed: ToolCallConfirmationReason.Setting,
+		} as const;
+		// A model can keep streaming other calls before pi validates and runs
+		// this one. Sending Ready here would let the client execute too early.
+		if (!this.#turn.clientToolCalls.has(toolCallId)) return [ready];
+		this.#turn.awaitingExecution.set(toolCallId, ready);
+		return [];
 	}
 
 	#onToolUpdate(event: { toolCallId: string; partialResult?: unknown }): StateAction[] {
-		if (!this.#turn.liveToolCalls.has(event.toolCallId)) {
-			return [];
+		if (!this.#turn.liveToolCalls.has(event.toolCallId)) return [];
+		if (this.#turn.clientToolCalls.has(event.toolCallId)) {
+			const ready = this.#turn.awaitingExecution.get(event.toolCallId);
+			this.#turn.awaitingExecution.delete(event.toolCallId);
+			return ready ? [ready] : [];
 		}
 		const content = toolResultContent(event.partialResult);
 		return content
@@ -564,8 +597,25 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.liveToolCalls.delete(event.toolCallId);
+		// A client tool's result is reported by its client, once. The host reports
+		// it only when the call ended without one, such as when the client left.
+		if (this.#turn.clientToolCalls.delete(event.toolCallId) && this.#options.completedByClient?.(event.toolCallId)) {
+			return [];
+		}
 		const result = toolCallResult(finished, event.result, event.isError === true);
-		return [{ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId: event.toolCallId, result }];
+		const complete = {
+			type: ActionType.ChatToolCallComplete,
+			turnId: this.turnId,
+			toolCallId: event.toolCallId,
+			result,
+		} as const;
+		const skipped = this.#turn.awaitingExecution.get(event.toolCallId);
+		if (!skipped) return [complete];
+		// Pi rejected the call before execute. AHP cannot complete a streaming
+		// call directly. Advance it without authorizing client execution.
+		this.#turn.awaitingExecution.delete(event.toolCallId);
+		const { confirmed: _, ...unconfirmed } = skipped;
+		return [unconfirmed, complete];
 	}
 
 	// ── Turn termination ────────────────────────────────────────────────────

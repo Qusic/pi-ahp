@@ -10,6 +10,8 @@ import { installRootChannel } from "../channels/root.ts";
 import { sessionUri } from "../core/channels.ts";
 import { AhpHost, type HostOptions } from "../core/host.ts";
 import { ChangesetService } from "../pi/changeset-service.ts";
+import { ClientToolEndpoint } from "../pi/client-tool-endpoint.ts";
+import { ClientTools } from "../pi/client-tools.ts";
 import { CompletionService, MENTION_TRIGGER } from "../pi/completions.ts";
 import type { PiResources } from "../pi/customizations.ts";
 import { deleteSessionFile } from "../pi/delete-session.ts";
@@ -19,6 +21,8 @@ import { buildAgentInfo, modelSelectionId, THINKING_CONFIG_KEY } from "../pi/mod
 import { ParcelWatchPool } from "../pi/parcel-watch-pool.ts";
 import { ResourceService } from "../pi/resource-service.ts";
 import { ResourceWatchService } from "../pi/resource-watch.ts";
+import { RpcPiBackend } from "../pi/rpc-backend.ts";
+import { EMPTY_SANDBOX_CONFIG, type SandboxConfig, sandboxHostAddress, sandboxLaunch } from "../pi/sandbox-config.ts";
 import { createPiServices, loadPiResources } from "../pi/services.ts";
 import type { PiSessionCatalogue } from "../pi/session-catalogue.ts";
 import { SessionConfigService } from "../pi/session-config.ts";
@@ -45,6 +49,8 @@ export interface PiHostOptions extends HostOptions {
 	readonly sessionStorage: PiSessionStorage;
 	/** Explicit AHP sidecar, separate from Pi's session corpus. */
 	readonly metadata: MetadataStore;
+	/** Sandboxes and client tool rules; see sandbox-config.ts. Absent: none. */
+	readonly sandboxes?: SandboxConfig;
 }
 
 export interface PiHost {
@@ -114,16 +120,50 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		...(options.log ? { log: options.log } : {}),
 	});
 
-	const createBackend: BackendFactory =
-		options.createBackend ??
-		((session) =>
-			InProcessPiBackend.create({
-				cwd: session.workingDirectory,
-				sessionManager: session.sessionManager,
-				log: (message) => options.log?.(`[pi ${session.sessionId}] ${message}`),
-			}));
+	const sandboxes = options.sandboxes ?? EMPTY_SANDBOX_CONFIG;
+	// Only a sandboxed pi needs the endpoint; without sandboxes nothing listens.
+	const endpoint =
+		Object.keys(sandboxes.sandboxes ?? {}).length > 0
+			? await ClientToolEndpoint.start({
+					host: sandboxes.endpoint?.host ?? "0.0.0.0",
+					port: sandboxes.endpoint?.port ?? 0,
+					...(options.log ? { log: options.log } : {}),
+				})
+			: undefined;
 
-	const sessionConfig = new SessionConfigService({ defaultWorkingDirectory: workingDirectory });
+	const inProcess: BackendFactory = (session) =>
+		InProcessPiBackend.create({
+			cwd: session.workingDirectory,
+			sessionManager: session.sessionManager,
+			clientTools: session.clientTools,
+			log: (message) => options.log?.(`[pi ${session.sessionId}] ${message}`),
+		});
+	const sandboxed: BackendFactory = async (session) => {
+		const name = session.placement?.sandbox ?? "";
+		const sandbox = sandboxes.sandboxes?.[name];
+		// A session saved as sandboxed never falls back to running here.
+		if (!sandbox) throw new Error(`Sandbox ${name} is not configured in sandboxes.json`);
+		const env = RpcPiBackend.contextEnvironment(session.sessionId, session.placement?.context ?? {});
+		const withEndpoint = endpoint ? { PI_AHP_MCP_URL: "", PI_AHP_MCP_TOKEN: "" } : {};
+		const { argv } = sandboxLaunch(sandbox, session.workingDirectory, { ...env, ...withEndpoint });
+		const backend = new RpcPiBackend({
+			argv,
+			env,
+			cwd: session.workingDirectory,
+			sessionId: session.sessionId,
+			sessionManager: session.sessionManager,
+			clientTools: session.clientTools,
+			...(endpoint
+				? { endpoint: { server: endpoint, url: `http://${sandboxHostAddress(sandbox)}:${endpoint.port}/mcp` } }
+				: {}),
+			log: (message) => options.log?.(`[pi ${session.sessionId} in ${name}] ${message}`),
+		});
+		return backend;
+	};
+	const createBackend: BackendFactory =
+		options.createBackend ?? ((session) => (session.placement?.sandbox ? sandboxed(session) : inProcess(session)));
+
+	const sessionConfig = new SessionConfigService({ defaultWorkingDirectory: workingDirectory, sandboxes });
 	const sessions = new SessionRegistry({
 		host,
 		metadata: options.metadata,
@@ -132,6 +172,9 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		createSessionManager: options.sessionStorage.createSessionManager,
 		defaultSelection: fallbackSelection,
 		applySessionConfig: (directory, config) => sessionConfig.applyAtCreation(directory, config),
+		placementOf: (config) => sessionConfig.placementOf(config),
+		createClientTools: (placement) =>
+			new ClientTools(placement?.toolPolicy ? sandboxes.toolPolicies?.[placement.toolPolicy] : undefined),
 		deleteFile: options.deleteFile ?? deleteSessionFile,
 		findSessionFile: (id) => catalogue.findSessionFile(id),
 		...(options.log ? { log: options.log } : {}),
@@ -194,10 +237,10 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 			},
 		},
 		sessions: {
-			create(params: CreateSessionParams): void | Promise<void> {
+			create(params: CreateSessionParams, clientId: string): void | Promise<void> {
 				// The registry's narrower structural type makes the unsupported optional
-				// fields explicit: config, activeClient, and progressToken are ignored.
-				return sessions.create(params);
+				// field explicit: progressToken is ignored.
+				return sessions.create(params, clientId);
 			},
 			async dispose(channel: URI): Promise<void> {
 				const sessionId = sessions.get(channel)?.sessionId;
@@ -228,6 +271,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 			terminals.shutdown();
 			webhooks.dispose();
 			await Promise.all([changesets.dispose(), watches.dispose(), sessions.close()]);
+			await endpoint?.close();
 		},
 	};
 }

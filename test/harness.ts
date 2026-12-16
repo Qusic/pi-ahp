@@ -19,7 +19,12 @@ import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { PI_PROVIDER } from "../src/pi/provider.ts";
 import { PiSessionCatalogue } from "../src/pi/session-catalogue.ts";
 import { SessionHydrator } from "../src/pi/session-hydrator.ts";
-import { type BackendFactory, type SessionFileDeletionResult, SessionRegistry } from "../src/pi/session-registry.ts";
+import {
+	type BackendFactory,
+	type SessionFileDeletionResult,
+	SessionRegistry,
+	type SessionRegistryOptions,
+} from "../src/pi/session-registry.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
 import { persistentSessionManagerFactory } from "./support/session-storage.ts";
 
@@ -59,10 +64,16 @@ export async function startHarness(
 		workingDirectory?: string;
 		/** Backend for live session tests; omitted for storage-only sessions. */
 		createBackend?: BackendFactory;
+		/** How long a disconnected active client keeps its place. */
+		activeClientGraceMs?: number;
 		/** Durable deletion boundary. */
 		deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 		/** Durable session root; defaults to a fixture-owned temporary directory. */
 		sessionRoot?: string;
+		/** Where a new session runs, from its config. */
+		placementOf?: SessionRegistryOptions["placementOf"];
+		/** A session's client tools, for its placement. */
+		createClientTools?: SessionRegistryOptions["createClientTools"];
 	} = {},
 ): Promise<Harness> {
 	const host = new AhpHost({
@@ -95,6 +106,9 @@ export async function startHarness(
 					return { ok: true };
 				}),
 			findSessionFile: (id) => catalogue.findSessionFile(id),
+			...(options.activeClientGraceMs !== undefined ? { activeClientGraceMs: options.activeClientGraceMs } : {}),
+			...(options.placementOf ? { placementOf: options.placementOf } : {}),
+			...(options.createClientTools ? { createClientTools: options.createClientTools } : {}),
 		});
 		sessions = registry;
 		host.serve({
@@ -112,7 +126,7 @@ export async function startHarness(
 				adopt: (session) => void registry.adopt(session),
 			}),
 			sessions: {
-				create: (params) => registry.create(params),
+				create: (params, clientId) => registry.create(params, clientId),
 				dispose: (channel) => registry.dispose(channel),
 			},
 		});

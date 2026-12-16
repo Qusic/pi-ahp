@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ModelSelection } from "@microsoft/agent-host-protocol";
 import type { PiBackend } from "./chat-driver.ts";
+import type { ClientTools } from "./client-tools.ts";
 import type { PiResources } from "./customizations.ts";
 import { prepareImagesForPi } from "./image-input.ts";
 import { findModelBySelectionId, modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
@@ -32,6 +33,8 @@ export interface InProcessBackendOptions {
 	readonly sessionManager: SessionManager;
 	/** Where pi's diagnostics and extension errors go. */
 	readonly log?: (message: string) => void;
+	/** Registers the tools the session's active clients provide. */
+	readonly clientTools?: ClientTools;
 }
 
 /**
@@ -51,7 +54,11 @@ export class InProcessPiBackend implements PiBackend {
 	}
 
 	static async create(options: InProcessBackendOptions): Promise<InProcessPiBackend> {
-		const services = await createPiServices(options.cwd, options.log);
+		const services = await createPiServices(
+			options.cwd,
+			options.log,
+			options.clientTools ? [{ name: "client-tools", factory: options.clientTools.extension }] : [],
+		);
 		const { session } = await createAgentSessionFromServices({ services, sessionManager: options.sessionManager });
 		return new InProcessPiBackend(session, options.log);
 	}
