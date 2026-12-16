@@ -167,6 +167,20 @@ export class MetadataStore {
 		this.sessions = new MetadataNamespace(root, "session", {
 			archive: { schema: z.boolean(), default: false },
 			read: { schema: z.boolean(), default: false },
+			/**
+			 * Where the session runs and what it may use, fixed at creation so a
+			 * restart cannot move a sandboxed session onto this machine.
+			 */
+			placement: {
+				schema: z
+					.strictObject({
+						sandbox: z.string().optional(),
+						toolPolicy: z.string().optional(),
+						context: z.record(z.string(), z.string()).optional(),
+					})
+					.nullable(),
+				default: null,
+			},
 		});
 		this.clients = new MetadataNamespace(root, "client", {
 			webhook: {

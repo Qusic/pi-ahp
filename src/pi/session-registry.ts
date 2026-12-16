@@ -76,6 +76,34 @@ export interface LiveSession {
 	readonly turnAnchors: Map<string, string>;
 	/** Tools the session's active clients provide, and the calls waiting on them. */
 	readonly clientTools: ClientTools;
+	/** Where the session runs and what it may use; absent runs in-process with every tool. */
+	readonly placement?: SessionPlacement;
+}
+
+/** Chosen at creation and saved with the session; see sandbox-config.ts. */
+export interface SessionPlacement {
+	/** A sandbox from sandboxes.json; absent runs pi in this process. */
+	readonly sandbox?: string;
+	/** A rule set from sandboxes.json for the session's client tools. */
+	readonly toolPolicy?: string;
+	/** Values the creating client attached, passed into a sandbox as `PI_AHP_CTX_*`. */
+	readonly context?: Readonly<Record<string, string>>;
+}
+
+/** A saved placement without its absent fields, which the metadata schema reads back as undefined. */
+function savedPlacement(
+	saved: {
+		sandbox?: string | undefined;
+		toolPolicy?: string | undefined;
+		context?: Record<string, string> | undefined;
+	} | null,
+): SessionPlacement | undefined {
+	if (!saved) return undefined;
+	return {
+		...(saved.sandbox ? { sandbox: saved.sandbox } : {}),
+		...(saved.toolPolicy ? { toolPolicy: saved.toolPolicy } : {}),
+		...(saved.context ? { context: saved.context } : {}),
+	};
 }
 
 /** Creates the agent backend for a session. Absent in storage-only mode. */
@@ -188,6 +216,10 @@ export interface SessionRegistryOptions {
 	readonly defaultSelection?: () => ModelSelection | undefined;
 	/** Applies creation-time config before the session exists; throwing refuses the creation. */
 	readonly applySessionConfig?: (workingDirectory: string, config: CreateSessionRequest["config"]) => void;
+	/** Where a new session runs, from its config; validated before the session exists. */
+	readonly placementOf?: (config: CreateSessionRequest["config"]) => SessionPlacement | undefined;
+	/** The client tools of a session with this placement, its rule set applied. */
+	readonly createClientTools?: (placement: SessionPlacement | undefined) => ClientTools;
 	/** A failed result or rejection prevents protocol removal. */
 	readonly deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 	/** Locates the file behind a session this host never ran. */
@@ -439,7 +471,9 @@ export class SessionRegistry {
 		const workingDirectory = requested
 			? fileUriToPath(requested)
 			: (this.#options.defaultWorkingDirectory ?? process.cwd());
+		const placement = this.#options.placementOf?.(request.config);
 		this.#options.applySessionConfig?.(workingDirectory, request.config);
+		if (placement) this.#options.metadata.sessions.set(sessionId, "placement", placement);
 
 		const title = NEW_SESSION_TITLE;
 		const createdAt = new Date().toISOString();
@@ -460,7 +494,8 @@ export class SessionRegistry {
 			chatChannel,
 			createdAt,
 			turnAnchors: new Map(),
-			clientTools: new ClientTools(),
+			clientTools: this.#clientTools(placement),
+			...(placement ? { placement } : {}),
 		};
 		if (request.activeClient) session.clientTools.setClients([request.activeClient]);
 		this.#track(session);
@@ -493,16 +528,22 @@ export class SessionRegistry {
 		if (existing) {
 			return existing;
 		}
+		const placement = savedPlacement(this.#options.metadata.sessions.get(session.sessionId, "placement"));
 		const adopted: LiveSession = {
 			...session,
 			turnAnchors: session.turnAnchors ?? new Map(),
-			clientTools: new ClientTools(),
+			clientTools: this.#clientTools(placement),
+			...(placement ? { placement } : {}),
 		};
 		this.#track(adopted);
 		this.#notifySessionAvailableToAll(adopted);
 		this.#summaryBaselines.set(adopted.uri, this.#summaryOf(adopted));
 		this.#bumpActiveSessions();
 		return adopted;
+	}
+
+	#clientTools(placement: SessionPlacement | undefined): ClientTools {
+		return this.#options.createClientTools?.(placement) ?? new ClientTools();
 	}
 
 	/**
@@ -836,6 +877,9 @@ export class SessionRegistry {
 				const session = this.#byChat.get(channel);
 				if (!session) return undefined;
 				if (!session.driver && !this.#options.createBackend) return "Cannot truncate without an agent backend";
+				if (session.placement?.sandbox || (session.driver && !session.driver.canTruncate)) {
+					return "This session's agent cannot move back to an earlier turn";
+				}
 				if (
 					action.turnId !== undefined &&
 					!chat?.turns.some((turn) => turn.id === action.turnId) &&
@@ -962,10 +1006,18 @@ export class SessionRegistry {
 		// what makes the rename survive a restart: pi stores session names as
 		// `session_info` entries, and this is the same call its own `/resume`
 		// rename makes — so a session renamed here reads the same in pi's CLI.
-		try {
-			session.sessionManager.appendSessionInfo(action.title);
-		} catch (error) {
-			this.#options.log?.(`could not persist title for ${session.uri}: ${String(error)}`);
+		const rename = session.driver?.renameSession(action.title);
+		if (rename) {
+			// The backend owns the session file while it runs; a second writer would fork it.
+			rename.catch((error: unknown) =>
+				this.#options.log?.(`could not persist title for ${session.uri}: ${String(error)}`),
+			);
+		} else {
+			try {
+				session.sessionManager.appendSessionInfo(action.title);
+			} catch (error) {
+				this.#options.log?.(`could not persist title for ${session.uri}: ${String(error)}`);
+			}
 		}
 
 		// The chat mirrors the session's title. Updating its modification time

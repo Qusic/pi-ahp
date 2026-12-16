@@ -73,6 +73,9 @@ interface AssistantDelta {
 	readonly content?: string;
 	readonly toolCall?: { id?: string; name?: string; arguments?: unknown };
 	readonly partial?: { content?: unknown[] };
+	/** pi's RPC and JSON modes drop `partial` and put a starting call's id and name here instead. */
+	readonly id?: string;
+	readonly toolName?: string;
 	readonly error?: { errorMessage?: string; stopReason?: string };
 }
 
@@ -475,7 +478,9 @@ export class TurnMapper {
 
 	#onToolCallStart(delta: AssistantDelta): StateAction[] {
 		const contentIndex = delta.contentIndex ?? 0;
-		const block = delta.partial?.content?.[contentIndex] as { id?: string; name?: string } | undefined;
+		const block =
+			(delta.partial?.content?.[contentIndex] as { id?: string; name?: string } | undefined) ??
+			(delta.id ? { id: delta.id, ...(delta.toolName ? { name: delta.toolName } : {}) } : undefined);
 		const toolCallId = block?.id;
 		if (!toolCallId) {
 			// Without an id there is nothing to correlate later; wait for the

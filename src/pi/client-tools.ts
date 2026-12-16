@@ -25,6 +25,8 @@ import {
 	type ToolResultContent,
 	ToolResultContentType,
 } from "@microsoft/agent-host-protocol";
+import type { McpTool } from "./client-tool-endpoint.ts";
+import { type ToolPolicy, toolAllowed, toolCallRefusal } from "./sandbox-config.ts";
 
 /** What the model is told when a client is gone before its call returns. */
 export const CLIENT_LEFT_MESSAGE = "The client that provides this tool left the session before it finished.";
@@ -52,6 +54,32 @@ export function clientToolName(clientId: string, toolName: string): string {
 	return `_${hash}_${safeTool.slice(0, 50 - hash.length - 2)}`;
 }
 
+/** The MCP server name a sandboxed pi gives the host's client tool endpoint. */
+export const REMOTE_SERVER = "ahp";
+/** pi names an MCP tool `mcp__<server>__<tool>`; pi-claude-code caps the whole name at 50 characters. */
+export const REMOTE_PREFIX = `mcp__${REMOTE_SERVER}__`;
+
+/**
+ * A client tool's name on the MCP endpoint. pi replaces every character other
+ * than letters, digits and `_` in MCP tool names, and its prefix takes 10 of
+ * the 50 characters, so the name is already safe and at most 40 long.
+ */
+export function remoteToolName(clientId: string, toolName: string): string {
+	const name = `${clientId}_${toolName}`;
+	if (/^[A-Za-z0-9_]{1,40}$/u.test(name)) return name;
+	const hash = createHash("sha256")
+		.update(JSON.stringify([clientId, toolName]))
+		.digest("hex")
+		.slice(0, 10);
+	const safeTool = toolName.replace(/[^A-Za-z0-9_]/gu, "_");
+	return `c${hash}_${safeTool.slice(0, 40 - hash.length - 2)}`;
+}
+
+interface Offered {
+	readonly clientId: string;
+	readonly tool: ToolDefinition;
+}
+
 interface Registration {
 	readonly clientId: string;
 	readonly tool: ToolDefinition;
@@ -70,12 +98,25 @@ interface PendingCall {
  * driver routes each client's `chat/toolCallComplete` to it.
  */
 export class ClientTools {
+	readonly #policy: ToolPolicy | undefined;
 	#pi: ExtensionAPI | undefined;
 	readonly #registered = new Map<string, Registration>();
 	readonly #pending = new Map<string, PendingCall>();
 	/** Calls their client completed itself, so the host does not report them again. */
 	readonly #completedByClient = new Set<string>();
 	#clients: readonly SessionActiveClient[] = [];
+	readonly #listeners = new Set<() => void>();
+
+	/** `policy` limits which tools the session is offered and how it may call them. */
+	constructor(policy?: ToolPolicy) {
+		this.#policy = policy;
+	}
+
+	/** Calls `listener` whenever the set of offered tools may have changed. */
+	onChange(listener: () => void): () => void {
+		this.#listeners.add(listener);
+		return () => this.#listeners.delete(listener);
+	}
 
 	/** The pi extension that registers the tools. Inline, so it loads with the session's own extensions. */
 	readonly extension = (pi: ExtensionAPI): void => {
@@ -96,11 +137,13 @@ export class ClientTools {
 	):
 		| { readonly contributor: ToolCallContributor; readonly toolName: string; readonly displayName: string }
 		| undefined {
-		const registration = this.#registered.get(toolName);
-		if (!registration || !this.#offers(registration)) return undefined;
-		const { tool } = registration;
+		const offered = toolName.startsWith(REMOTE_PREFIX)
+			? this.#remote(toolName.slice(REMOTE_PREFIX.length))
+			: this.#registered.get(toolName);
+		if (!offered || !this.#offers(offered)) return undefined;
+		const { tool } = offered;
 		return {
-			contributor: { kind: ToolCallContributorKind.Client, clientId: registration.clientId },
+			contributor: { kind: ToolCallContributorKind.Client, clientId: offered.clientId },
 			toolName: tool.name,
 			displayName: tool.title ?? tool.name,
 		};
@@ -114,6 +157,73 @@ export class ClientTools {
 			if (!clients.some((client) => client.clientId === call.clientId)) this.#fail(toolCallId, CLIENT_LEFT_MESSAGE);
 		}
 		this.#sync();
+		for (const listener of this.#listeners) listener();
+	}
+
+	/** The tools a sandboxed pi sees on the host's MCP endpoint, named as {@link remoteToolName} does. */
+	remoteTools(): McpTool[] {
+		return this.#available().map(({ clientId, tool }) => ({
+			name: remoteToolName(clientId, tool.name),
+			...(tool.title ? { title: tool.title } : {}),
+			description: tool.description?.trim() || `${tool.title ?? tool.name}, provided by ${this.#owner(clientId)}`,
+			inputSchema: (tool.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>,
+			...(tool.annotations ? { annotations: annotationsOf(tool.annotations) } : {}),
+		}));
+	}
+
+	/**
+	 * Runs a call that arrived on the MCP endpoint as pi's tool call
+	 * `toolCallId`. `release` lets the chat hand the call to its client; it
+	 * runs once the call can take the client's result.
+	 */
+	async runRemote(
+		name: string,
+		input: unknown,
+		toolCallId: string,
+		signal: AbortSignal,
+		release: () => void,
+	): Promise<ToolCallResult> {
+		const offered = this.#remote(name);
+		if (!offered || !this.#offers(offered)) return failed(`${name} is not offered to this session.`);
+		const refusal = toolCallRefusal(this.#policy, offered.tool.name, input);
+		if (refusal) return failed(refusal);
+		return this.#wait(toolCallId, offered.clientId, signal, release);
+	}
+
+	#remote(name: string): Offered | undefined {
+		return this.#available().find(({ clientId, tool }) => remoteToolName(clientId, tool.name) === name);
+	}
+
+	/** Every tool the clients offer that the session's policy allows. */
+	#available(): Offered[] {
+		return this.#clients.flatMap((client) =>
+			client.tools
+				.filter((tool) => toolAllowed(this.#policy, tool.name))
+				.map((tool) => ({ clientId: client.clientId, tool })),
+		);
+	}
+
+	#owner(clientId: string): string {
+		const client = this.#clients.find((candidate) => candidate.clientId === clientId);
+		return client?.displayName ?? clientId;
+	}
+
+	#wait(
+		toolCallId: string,
+		clientId: string,
+		signal: AbortSignal | undefined,
+		release: () => void,
+	): Promise<ToolCallResult> {
+		if (signal?.aborted) return Promise.resolve(failed("The tool call was cancelled."));
+		return new Promise<ToolCallResult>((resolve) => {
+			this.#pending.set(toolCallId, { clientId, resolve });
+			signal?.addEventListener("abort", () => this.#fail(toolCallId, "The tool call was cancelled."), {
+				once: true,
+			});
+			// The mapper releases the call to the client on this signal. Even an
+			// immediate reply now has a pending owner and resolver.
+			release();
+		});
 	}
 
 	/** The client running `toolCallId`, while the call waits for its result. */
@@ -152,10 +262,13 @@ export class ClientTools {
 		this.#settle(toolCallId, { success: false, pastTenseMessage: message, error: { message } });
 	}
 
-	#offers(registration: Registration): boolean {
-		return this.#clients.some(
-			(client) =>
-				client.clientId === registration.clientId && client.tools.some((tool) => tool.name === registration.tool.name),
+	#offers(offered: Offered): boolean {
+		return (
+			toolAllowed(this.#policy, offered.tool.name) &&
+			this.#clients.some(
+				(client) =>
+					client.clientId === offered.clientId && client.tools.some((tool) => tool.name === offered.tool.name),
+			)
 		);
 	}
 
@@ -165,6 +278,7 @@ export class ClientTools {
 		const offered = new Set<string>();
 		for (const client of this.#clients) {
 			for (const tool of client.tools) {
+				if (!toolAllowed(this.#policy, tool.name)) continue;
 				const name = clientToolName(client.clientId, tool.name);
 				offered.add(name);
 				const previous = this.#registered.get(name);
@@ -197,21 +311,18 @@ export class ClientTools {
 			description: tool.description?.trim() || `${tool.title ?? tool.name}, provided by ${owner}`,
 			parameters: (tool.inputSchema ?? { type: "object", properties: {} }) as never,
 			...(tool.annotations ? { annotations: annotationsOf(tool.annotations) } : {}),
-			execute: async (toolCallId, _params, signal, onUpdate) => {
+			execute: async (toolCallId, params, signal, onUpdate) => {
 				const registration = this.#registered.get(name);
 				if (!registration || !this.#offers(registration)) {
 					return failure(`${tool.title ?? tool.name} is no longer available from ${owner}.`);
 				}
+				const refusal = toolCallRefusal(this.#policy, tool.name, params);
+				if (refusal) return failure(refusal);
 				if (signal?.aborted) return failure("The tool call was cancelled.");
-				const result = await new Promise<ToolCallResult>((resolve) => {
-					this.#pending.set(toolCallId, { clientId: client.clientId, resolve });
-					signal?.addEventListener("abort", () => this.#fail(toolCallId, "The tool call was cancelled."), {
-						once: true,
-					});
-					// The mapper releases the call to the client on this first update.
-					// Even an immediate reply now has a pending owner and resolver.
-					onUpdate?.({ content: [], details: undefined });
-				});
+				// The mapper releases the call to the client on this first update.
+				const result = await this.#wait(toolCallId, client.clientId, signal, () =>
+					onUpdate?.({ content: [], details: undefined }),
+				);
 				return piResult(result);
 			},
 		};
@@ -228,6 +339,10 @@ function annotationsOf(annotations: NonNullable<ToolDefinition["annotations"]>) 
 		if (typeof annotations[key] === "boolean") hints[key] = annotations[key];
 	}
 	return hints;
+}
+
+function failed(message: string): ToolCallResult {
+	return { success: false, pastTenseMessage: message, error: { message } };
 }
 
 function failure(message: string) {

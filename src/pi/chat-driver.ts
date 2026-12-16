@@ -95,6 +95,11 @@ export interface PiBackend {
 	 * different history.
 	 */
 	truncate?(entryId: string): Promise<boolean>;
+	/**
+	 * Renames the session, for a backend that owns the session file. Absent:
+	 * the host appends the name itself, sharing the file with an in-process pi.
+	 */
+	setSessionName?(name: string): Promise<void>;
 }
 
 export interface ChatDriverOptions {
@@ -248,6 +253,16 @@ export class ChatDriver {
 		} catch (error) {
 			this.#log?.(`backend disposal failed: ${String(error)}`);
 		}
+	}
+
+	/** Sends a rename to a backend that writes the session file itself; undefined when the host writes it. */
+	renameSession(name: string): Promise<void> | undefined {
+		return this.#backend.setSessionName?.(name);
+	}
+
+	/** Whether the backend can move the conversation back to an earlier entry. */
+	get canTruncate(): boolean {
+		return this.#backend.truncate !== undefined;
 	}
 
 	/** Asks the agent to move its conversation back to `entryId`. */
