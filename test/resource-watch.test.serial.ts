@@ -246,6 +246,8 @@ describe("resource watch", () => {
 			const ignoredDir = join(fixture.workspace, "node_modules");
 			mkdirSync(ignoredDir);
 			writeFileSync(join(ignoredDir, "ignored.txt"), "x");
+			// Past Parcel's flush of those, which could drop the next event (parcel-bundler/watcher#265).
+			await settle(100);
 			const target = join(fixture.workspace, "kept.md");
 			writeFileSync(target, "x");
 			await expectChange(events, target, ResourceChangeType.Added);
@@ -276,12 +278,14 @@ describe("resource watch", () => {
 		const textPath = join(fixture.workspace, "notes.txt");
 		const markdownSince = markdownEvents.mark();
 		const textSince = textEvents.mark();
+		// One file at a time: Parcel can drop an event that arrives while it
+		// flushes others (parcel-bundler/watcher#265), and it flushes what
+		// follows the first event of a burst 50 ms later.
 		writeFileSync(markdownPath, "markdown");
+		await expectChange(markdownEvents, markdownPath, ResourceChangeType.Added, markdownSince);
+		await settle(100);
 		writeFileSync(textPath, "text");
-		await Promise.all([
-			expectChange(markdownEvents, markdownPath, ResourceChangeType.Added, markdownSince),
-			expectChange(textEvents, textPath, ResourceChangeType.Added, textSince),
-		]);
+		await expectChange(textEvents, textPath, ResourceChangeType.Added, textSince);
 		assert.equal(
 			markdownEvents.changes.some((change) => change.uri === uri(textPath)),
 			false,
