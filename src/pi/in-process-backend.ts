@@ -207,6 +207,11 @@ export class InProcessPiBackend implements PiBackend {
  * The host's own extension, which passes on each switch of model or reasoning
  * effort. pi tells its extensions of every one, whoever makes it, but tells
  * its session's listeners only of a change in reasoning effort.
+ *
+ * The backend drives pi through its session, whose events cover the rest. An
+ * extension is for taking part in pi's agent loop, such as offering tools, or
+ * for hearing what only extensions hear, as here. Were pi's session to report
+ * a switch of model too, this would give way to it.
  */
 function selectionReporter(report: () => void): ExtensionFactory {
 	return (pi) => {
