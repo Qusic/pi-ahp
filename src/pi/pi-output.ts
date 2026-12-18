@@ -9,7 +9,7 @@ import {
 	ToolResultContentType,
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
-import { normalizeImageMimeType } from "./image-mime.ts";
+import { piImages } from "./image-mime.ts";
 import { modelSelectionId } from "./models.ts";
 
 /** Token counts pi reports for one assistant message. */
@@ -122,17 +122,10 @@ function reportedText(result: unknown): string | undefined {
 
 /** The images a pi tool result reports, such as an image file `read` opened. */
 function reportedImages(result: unknown): ToolResultContent[] {
-	const blocks = (result as { content?: unknown[] } | undefined)?.content;
-	if (!Array.isArray(blocks)) {
-		return [];
-	}
-	return blocks.flatMap((block): ToolResultContent[] => {
-		const { type, data, mimeType } = (block ?? {}) as { type?: unknown; data?: unknown; mimeType?: unknown };
-		const contentType = typeof mimeType === "string" ? normalizeImageMimeType(mimeType) : undefined;
-		return type === "image" && typeof data === "string" && data.length > 0 && contentType
-			? [{ type: ToolResultContentType.EmbeddedResource, data, contentType }]
-			: [];
-	});
+	return piImages((result as { content?: unknown } | undefined)?.content).map((image) => ({
+		type: ToolResultContentType.EmbeddedResource,
+		...image,
+	}));
 }
 
 function resultContent(text: string | undefined, result: unknown): ToolResultContent[] | undefined {

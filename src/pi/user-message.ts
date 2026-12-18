@@ -7,13 +7,11 @@ import {
 	MessageAttachmentKind,
 	MessageKind,
 } from "@microsoft/agent-host-protocol";
-import { normalizeImageMimeType } from "./image-mime.ts";
+import { piImages } from "./image-mime.ts";
 
 interface PiContentBlock {
 	readonly type?: unknown;
 	readonly text?: unknown;
-	readonly data?: unknown;
-	readonly mimeType?: unknown;
 }
 
 function blocksOf(content: unknown): PiContentBlock[] {
@@ -43,24 +41,12 @@ function storedText(content: unknown): string {
 }
 
 function imageAttachments(content: unknown): MessageAttachment[] {
-	const attachments: MessageAttachment[] = [];
-	for (const block of blocksOf(content)) {
-		if (block.type !== "image" || typeof block.data !== "string" || typeof block.mimeType !== "string") {
-			continue;
-		}
-		const contentType = normalizeImageMimeType(block.mimeType);
-		if (!contentType) {
-			continue;
-		}
-		attachments.push({
-			type: MessageAttachmentKind.EmbeddedResource,
-			label: `Image ${attachments.length + 1}`,
-			displayKind: "image",
-			data: block.data,
-			contentType,
-		});
-	}
-	return attachments;
+	return piImages(content).map((image, index) => ({
+		type: MessageAttachmentKind.EmbeddedResource,
+		label: `Image ${index + 1}`,
+		displayKind: "image",
+		...image,
+	}));
 }
 
 /**
