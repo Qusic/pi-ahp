@@ -11,7 +11,7 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { ProtocolError } from "../protocol/errors.ts";
 import type { JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse } from "../protocol/jsonrpc.ts";
-import { chatIdFromUri, chatUri, sessionIdFromUri, sessionUri } from "./channels.ts";
+import { chatIdFromUri, sessionIdFromUri, sessionUri } from "./channels.ts";
 
 /** The client names VS Code identifies itself with at `initialize`. */
 const VSCODE_CLIENT_NAMES = new Set(["vscode-editor-window", "vscode-agents-window"]);
@@ -166,24 +166,10 @@ function lockCreationTimeConfig(result: ResolveSessionConfigResult): void {
 	}
 }
 
-/** The channel AHP defines for a request VS Code addresses elsewhere; see {@link ClientWorkarounds}. */
-function vscodeChannel(method: string, channel: URI, action: unknown): URI {
-	if (method === "completions") {
-		const sessionId = sessionIdFromUri(channel);
-		return sessionId ? chatUri(sessionId) : channel;
-	}
-	if (method === "dispatchAction" && typeOfAction(action) === ActionType.SessionTitleChanged) {
-		const chatId = chatIdFromUri(channel);
-		return chatId ? sessionUri(chatId) : channel;
-	}
-	return channel;
-}
-
 /**
- * VS Code Stable still departs from AHP in four ways, repaired per connection
+ * VS Code Stable still departs from AHP in three ways, repaired per connection
  * so core services only ever see standard traffic:
  *
- * - it requests `completions` for a session rather than the session's chat;
  * - it renames a default chat with `session/titleChanged` on the chat channel,
  *   which AHP defines only on the owning session;
  * - it can dispose sessions unintentionally (see {@link VscodeSessionDisposalGuard});
@@ -203,8 +189,8 @@ export class ClientWorkarounds {
 		if (!params) return;
 		if (identifiesVscode(params)) this.#isVscode = true;
 		if (!this.#isVscode) return;
-		if (typeof params.channel === "string") {
-			params.channel = vscodeChannel(message.method, params.channel, params.action);
+		if (typeOfAction(params.action) === ActionType.SessionTitleChanged && typeof params.channel === "string") {
+			params.channel = owningSessionUri(params.channel) ?? params.channel;
 		}
 		if (message.method === "resolveSessionConfig" && "id" in message) {
 			this.#configRequests.add(message.id);

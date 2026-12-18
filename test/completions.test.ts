@@ -307,32 +307,6 @@ describe("completions over the wire", () => {
 			);
 		}
 	});
-
-	it("answers VS Code's session-addressed completions from the session's chat", async () => {
-		const vscode = new AhpClient(await WebSocketTransport.connect(`ws://127.0.0.1:${server.port}`));
-		vscode.connect();
-		await vscode.request("initialize", {
-			channel: "ahp-root://",
-			clientId: "vscode-completions-client",
-			clientInfo: { name: "vscode-editor-window" },
-			protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
-		});
-		try {
-			// Other clients' session targets are refused, as the test above shows.
-			const result = await vscode.request("completions", {
-				kind: CompletionItemKind.UserMessage,
-				channel: "ahp-session:/completions",
-				text: "@not",
-				offset: 4,
-			});
-			assert.deepEqual(
-				result.items.map((item) => item.insertText),
-				["@notes.md"],
-			);
-		} finally {
-			await vscode.shutdown();
-		}
-	});
 });
 
 describe("completions without a handler", () => {
