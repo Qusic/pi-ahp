@@ -9,6 +9,7 @@ import {
 	ToolResultContentType,
 	type UsageInfo,
 } from "@microsoft/agent-host-protocol";
+import { normalizeImageMimeType } from "./image-mime.ts";
 import { modelSelectionId } from "./models.ts";
 
 /** Token counts pi reports for one assistant message. */
@@ -119,10 +120,29 @@ function reportedText(result: unknown): string | undefined {
 	return texts.length > 0 ? texts.join("\n") : undefined;
 }
 
-/** Flattens pi's tool result content blocks into the protocol's text blocks. */
+/** The images a pi tool result reports, such as an image file `read` opened. */
+function reportedImages(result: unknown): ToolResultContent[] {
+	const blocks = (result as { content?: unknown[] } | undefined)?.content;
+	if (!Array.isArray(blocks)) {
+		return [];
+	}
+	return blocks.flatMap((block): ToolResultContent[] => {
+		const { type, data, mimeType } = (block ?? {}) as { type?: unknown; data?: unknown; mimeType?: unknown };
+		const contentType = typeof mimeType === "string" ? normalizeImageMimeType(mimeType) : undefined;
+		return type === "image" && typeof data === "string" && data.length > 0 && contentType
+			? [{ type: ToolResultContentType.EmbeddedResource, data, contentType }]
+			: [];
+	});
+}
+
+function resultContent(text: string | undefined, result: unknown): ToolResultContent[] | undefined {
+	const content = [...(text === undefined ? [] : textContent(text)), ...reportedImages(result)];
+	return content.length > 0 ? content : undefined;
+}
+
+/** Maps pi's tool result content blocks onto the protocol's text and image blocks. */
 export function toolResultContent(result: unknown): ToolResultContent[] | undefined {
-	const text = reportedText(result);
-	return text === undefined ? undefined : textContent(text);
+	return resultContent(reportedText(result), result);
 }
 
 /**
@@ -133,11 +153,12 @@ export function toolResultContent(result: unknown): ToolResultContent[] | undefi
  */
 export function toolCallResult(finished: string, result: unknown, isError: boolean): ToolCallResult {
 	const text = editPatch(result) ?? reportedText(result);
+	const content = resultContent(text, result);
 	const pastTenseMessage = isError ? `${finished} failed` : finished;
 	return {
 		success: !isError,
 		pastTenseMessage,
-		...(text === undefined ? {} : { content: textContent(text) }),
+		...(content === undefined ? {} : { content }),
 		// A failed tool has already said why — an ENOENT naming the path it could
 		// not open, a non-zero exit with its stderr. That text is what belongs in
 		// `error.message`, which is where a client looks; restating the call there

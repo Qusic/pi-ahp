@@ -16,6 +16,7 @@ import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
 import { COMPACTION_NOTICE } from "../src/pi/pi-output.ts";
 import { initialTurnsWindow, loadOlderTurns } from "../src/pi/turn-paging.ts";
 import { must } from "./support/assertions.ts";
+import { ONE_PIXEL_PNG } from "./support/images.ts";
 import { usePiEnvironment } from "./support/replay.ts";
 
 function session(): SessionManager {
@@ -238,6 +239,31 @@ describe("rebuilding a user-visible branch", () => {
 		);
 		const older = loadOlderTurns(manager, "turn", initialTurnsWindow(turns, 1).nextCursor, 1);
 		assert.deepEqual(older.turns, turns.slice(0, 1));
+	});
+
+	it("restores an image a tool returned", () => {
+		const manager = session();
+		user(manager, "look at the pixel");
+		assistant(manager, [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "pixel.png" } }], "toolUse");
+		manager.appendMessage({
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "read",
+			content: [
+				{ type: "text", text: "Read image file [image/png]" },
+				{ type: "image", data: ONE_PIXEL_PNG, mimeType: "image/png" },
+			],
+			isError: false,
+			timestamp: 0,
+		} as never);
+
+		const { turns } = rebuildHistoryFromSession(manager);
+		const part = must(turns[0]?.responseParts.find((candidate) => candidate.kind === ResponsePartKind.ToolCall));
+		assert.ok(part.toolCall.status === ToolCallStatus.Completed);
+		assert.deepEqual(part.toolCall.content, [
+			{ type: "text", text: "Read image file [image/png]" },
+			{ type: "embeddedResource", data: ONE_PIXEL_PNG, contentType: "image/png" },
+		]);
 	});
 
 	it("times a turn until the agent's last message", (t) => {
