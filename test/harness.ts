@@ -19,7 +19,12 @@ import { MetadataStore } from "../src/pi/metadata-store.ts";
 import { PI_PROVIDER } from "../src/pi/provider.ts";
 import { PiSessionCatalogue } from "../src/pi/session-catalogue.ts";
 import { SessionHydrator } from "../src/pi/session-hydrator.ts";
-import { type BackendFactory, type SessionFileDeletionResult, SessionRegistry } from "../src/pi/session-registry.ts";
+import {
+	type BackendFactory,
+	type SessionFileDeletionResult,
+	SessionRegistry,
+	type SessionRegistryOptions,
+} from "../src/pi/session-registry.ts";
 import { type RunningServer, serveWebSocket } from "../src/transport/websocket.ts";
 import { persistentSessionManagerFactory } from "./support/session-storage.ts";
 
@@ -61,6 +66,8 @@ export async function startHarness(
 		createBackend?: BackendFactory;
 		/** How long a disconnected active client keeps its place. */
 		activeClientGraceMs?: number;
+		/** How a new session reaches client tools, from its creation-time config. */
+		clientToolExposureOf?: SessionRegistryOptions["clientToolExposureOf"];
 		/** Durable deletion boundary. */
 		deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 		/** Durable session root; defaults to a fixture-owned temporary directory. */
@@ -98,6 +105,7 @@ export async function startHarness(
 				}),
 			findSessionFile: (id) => catalogue.findSessionFile(id),
 			...(options.activeClientGraceMs !== undefined ? { activeClientGraceMs: options.activeClientGraceMs } : {}),
+			...(options.clientToolExposureOf ? { clientToolExposureOf: options.clientToolExposureOf } : {}),
 		});
 		sessions = registry;
 		host.serve({

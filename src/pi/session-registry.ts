@@ -41,7 +41,7 @@ import type { AhpHost, ChatTruncationRouter, SessionMetadataActionRouter } from 
 import { fileUriToPath } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import { ChatDriver, type PiBackend } from "./chat-driver.ts";
-import { ClientTools } from "./client-tools.ts";
+import { type ClientToolExposure, ClientTools } from "./client-tools.ts";
 import { customizationsOf } from "./customizations.ts";
 import { messageRejectionReason } from "./message-input.ts";
 import type { MetadataStore } from "./metadata-store.ts";
@@ -188,6 +188,8 @@ export interface SessionRegistryOptions {
 	readonly defaultSelection?: () => ModelSelection | undefined;
 	/** Applies creation-time config before the session exists; throwing refuses the creation. */
 	readonly applySessionConfig?: (workingDirectory: string, config: CreateSessionRequest["config"]) => void;
+	/** How a new session's model reaches client tools, from its creation-time config. Throwing refuses the creation. */
+	readonly clientToolExposureOf?: (config: CreateSessionRequest["config"]) => ClientToolExposure | undefined;
 	/** A failed result or rejection prevents protocol removal. */
 	readonly deleteFile?: (path: string) => SessionFileDeletionResult | Promise<SessionFileDeletionResult>;
 	/** Locates the file behind a session this host never ran. */
@@ -275,7 +277,9 @@ export class SessionRegistry {
 		// A client tool call waits on the client that owns it, so leaving the
 		// session, by unsubscribing or disconnecting, ends that client's calls.
 		this.#host.onSubscriberCountChanged((channel) => this.#releaseDepartedClients(channel));
-		this.#host.addClientActionEffect((channel, action) => {
+		this.#host.addClientActionEffect((channel, action, clientId) => {
+			// Of several clients offering one tool, the one that started the turn runs it.
+			if (action.type === ActionType.ChatTurnStarted) this.#byChat.get(channel)?.clientTools.setTurnClient(clientId);
 			const flag = metadataFlag(action);
 			if (!flag) return;
 			const id = sessionIdFromUri(channel) ?? this.#byChat.get(channel)?.sessionId;
@@ -439,7 +443,9 @@ export class SessionRegistry {
 		const workingDirectory = requested
 			? fileUriToPath(requested)
 			: (this.#options.defaultWorkingDirectory ?? process.cwd());
+		const exposure = this.#options.clientToolExposureOf?.(request.config);
 		this.#options.applySessionConfig?.(workingDirectory, request.config);
+		if (exposure) this.#options.metadata.sessions.set(sessionId, "client-tool-exposure", exposure);
 
 		const title = NEW_SESSION_TITLE;
 		const createdAt = new Date().toISOString();
@@ -460,7 +466,7 @@ export class SessionRegistry {
 			chatChannel,
 			createdAt,
 			turnAnchors: new Map(),
-			clientTools: new ClientTools(),
+			clientTools: new ClientTools(exposure),
 		};
 		if (request.activeClient) session.clientTools.setClients([request.activeClient]);
 		this.#track(session);
@@ -496,7 +502,10 @@ export class SessionRegistry {
 		const adopted: LiveSession = {
 			...session,
 			turnAnchors: session.turnAnchors ?? new Map(),
-			clientTools: new ClientTools(),
+			// A session keeps the exposure it was created with.
+			clientTools: new ClientTools(
+				this.#options.metadata.sessions.get(session.sessionId, "client-tool-exposure") ?? undefined,
+			),
 		};
 		this.#track(adopted);
 		this.#notifySessionAvailableToAll(adopted);

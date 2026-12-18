@@ -193,14 +193,21 @@ export class TurnMapper {
 			case "message_end":
 				return this.#onMessageEnd(event as PiMessageEnd);
 			case "tool_execution_start":
-				// The tool is about to run: say which one, and with what.
-				return this.#setActivity(
-					describeToolCall(
-						(event as { toolName: string }).toolName,
-						(event as { args?: unknown }).args,
-						this.#options.workingDirectory,
+				return [
+					// A codemode script's call to a client tool never streams as part of
+					// a message, so it enters the turn here.
+					...this.#onNestedToolStart(
+						event as { toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string },
 					),
-				);
+					// The tool is about to run: say which one, and with what.
+					...this.#setActivity(
+						describeToolCall(
+							(event as { toolName: string }).toolName,
+							(event as { args?: unknown }).args,
+							this.#options.workingDirectory,
+						),
+					),
+				];
 			case "tool_execution_update":
 				return this.#onToolUpdate(event as { toolCallId: string; partialResult?: unknown });
 			case "tool_execution_end":
@@ -564,6 +571,50 @@ export class TurnMapper {
 		if (!this.#turn.clientToolCalls.has(toolCallId)) return [ready];
 		this.#turn.awaitingExecution.set(toolCallId, ready);
 		return [];
+	}
+
+	/**
+	 * A client tool call a codemode script made through `ctx.executeTool()`. pi
+	 * reports it only as tool execution events carrying `parentToolCallId`, and
+	 * keeps it out of the transcript. It enters the turn as a client call the
+	 * way a streamed one does, and is released to its client on the first
+	 * update, once pi runs it. Other nested calls stay inside the script's call.
+	 */
+	#onNestedToolStart(event: {
+		toolCallId: string;
+		toolName: string;
+		args?: unknown;
+		parentToolCallId?: string;
+	}): StateAction[] {
+		if (!event.parentToolCallId) return [];
+		const client = this.#options.clientCall?.(event.toolName);
+		if (!client) return [];
+		const { toolCallId } = event;
+		this.#turn.clientToolCalls.add(toolCallId);
+		const { invocationMessage, finished } = toolCallDescription(
+			event.toolName,
+			event.args,
+			this.#options.workingDirectory,
+		);
+		this.#turn.liveToolCalls.set(toolCallId, finished);
+		this.#turn.awaitingExecution.set(toolCallId, {
+			type: ActionType.ChatToolCallReady,
+			turnId: this.turnId,
+			toolCallId,
+			invocationMessage,
+			toolInput: JSON.stringify(event.args ?? {}),
+			confirmed: ToolCallConfirmationReason.Setting,
+		});
+		return [
+			{
+				type: ActionType.ChatToolCallStart,
+				turnId: this.turnId,
+				toolCallId,
+				toolName: client.toolName,
+				displayName: client.displayName,
+				contributor: client.contributor,
+			},
+		];
 	}
 
 	#onToolUpdate(event: { toolCallId: string; partialResult?: unknown }): StateAction[] {

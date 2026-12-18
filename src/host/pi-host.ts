@@ -133,6 +133,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		createSessionManager: options.sessionStorage.createSessionManager,
 		defaultSelection: fallbackSelection,
 		applySessionConfig: (directory, config) => sessionConfig.applyAtCreation(directory, config),
+		clientToolExposureOf: (config) => sessionConfig.clientToolExposureOf(config),
 		deleteFile: options.deleteFile ?? deleteSessionFile,
 		findSessionFile: (id) => catalogue.findSessionFile(id),
 		...(options.log ? { log: options.log } : {}),

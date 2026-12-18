@@ -3,9 +3,21 @@
  *
  * A client joins a session with `session/activeClientSet` and lists its tools.
  * Each one becomes a pi tool named `<client>_<tool>` with the client's own
- * description and input schema. When the model calls it, the turn shows the
- * call with a client `contributor`, and the call waits until the owning client
- * dispatches `chat/toolCallComplete` with the result.
+ * description and input schema, where `<client>` is the name the client gives
+ * itself (`displayName`), so the names stay the same when it reconnects with a
+ * new id. When the model calls it, the turn shows the call with a client
+ * `contributor`, and the call waits until the owning client dispatches
+ * `chat/toolCallComplete` with the result.
+ *
+ * By default the tools are reached through codemode, as pi reaches MCP tools:
+ * each client is a namespace that the prompt lists in the `codemode` section,
+ * and scripts call its tools; `tool_search` can still load one to call it
+ * directly. A session created with `clientToolExposure: "direct"` declares them
+ * to the model instead.
+ *
+ * Several clients can offer the same tool under the same name, such as two
+ * windows of one editor. The session then has one tool, run by the client that
+ * started the turn if it offers it, else by the first that does.
  *
  * pi cannot unregister a tool, so a tool a client stops offering is
  * re-registered as hidden: the model no longer sees it and a call to it fails.
@@ -26,34 +38,50 @@ import {
 	ToolResultContentType,
 } from "@microsoft/agent-host-protocol";
 
+/** How the model reaches client tools: from codemode scripts, or declared to it. */
+export type ClientToolExposure = "codemode" | "direct";
+
+export const CLIENT_TOOL_EXPOSURES: readonly ClientToolExposure[] = ["codemode", "direct"];
+
+/** pi's codemode tool, which scripts use to call tools that are not declared. */
+const CODEMODE_TOOL = "codemode";
+
 /** What the model is told when a client is gone before its call returns. */
 export const CLIENT_LEFT_MESSAGE = "The client that provides this tool left the session before it finished.";
 
 /**
- * A client tool name as pi shows it to the model: the client's id, then the tool's.
+ * What a client's tools are named after: the name it gives itself, else its id.
+ */
+export function clientLabel(client: Pick<SessionActiveClient, "clientId" | "displayName">): string {
+	return client.displayName?.trim() || client.clientId;
+}
+
+/**
+ * A client tool name as pi shows it to the model: the client's label, then the tool's.
  *
  * The limit is 50 characters of `[A-Za-z0-9_-]`, the strictest pi provider's:
  * pi-claude-code rejects the whole tool list otherwise. A name that does not fit,
  * such as one with a UUID client id, keeps the tool's name readable behind a
  * hash of both original fields, so shortening or punctuation cannot merge tools.
  */
-export function clientToolName(clientId: string, toolName: string): string {
-	const name = `${clientId}_${toolName}`;
-	if (name.length <= 50 && /^[A-Za-z0-9-]+$/.test(clientId) && /^[A-Za-z0-9_-]+$/.test(toolName)) {
+export function clientToolName(label: string, toolName: string): string {
+	const name = `${label}_${toolName}`;
+	if (name.length <= 50 && /^[A-Za-z0-9-]+$/.test(label) && /^[A-Za-z0-9_-]+$/.test(toolName)) {
 		return name;
 	}
-	// Keep the tool readable even with UUID clients. Hash both original fields
+	// Keep the tool readable even with labels such as UUIDs. Hash both original fields
 	// so truncation, punctuation and ambiguous separators don't merge tools.
 	const hash = createHash("sha256")
-		.update(JSON.stringify([clientId, toolName]))
+		.update(JSON.stringify([label, toolName]))
 		.digest("hex")
 		.slice(0, 12);
 	const safeTool = toolName.replace(/[^A-Za-z0-9_-]/gu, "_");
 	return `_${hash}_${safeTool.slice(0, 50 - hash.length - 2)}`;
 }
 
+/** One pi tool: every active client offering a tool of this name under the same label. */
 interface Registration {
-	readonly clientId: string;
+	readonly label: string;
 	readonly tool: ToolDefinition;
 	readonly definition: PiToolDefinition;
 }
@@ -70,12 +98,19 @@ interface PendingCall {
  * driver routes each client's `chat/toolCallComplete` to it.
  */
 export class ClientTools {
+	readonly #exposure: ClientToolExposure;
 	#pi: ExtensionAPI | undefined;
 	readonly #registered = new Map<string, Registration>();
 	readonly #pending = new Map<string, PendingCall>();
 	/** Calls their client completed itself, so the host does not report them again. */
 	readonly #completedByClient = new Set<string>();
 	#clients: readonly SessionActiveClient[] = [];
+	/** The client that started the current turn, which runs a tool several clients offer. */
+	#turnClient: string | undefined;
+
+	constructor(exposure: ClientToolExposure = "codemode") {
+		this.#exposure = exposure;
+	}
 
 	/** The pi extension that registers the tools. Inline, so it loads with the session's own extensions. */
 	readonly extension = (pi: ExtensionAPI): void => {
@@ -97,10 +132,11 @@ export class ClientTools {
 		| { readonly contributor: ToolCallContributor; readonly toolName: string; readonly displayName: string }
 		| undefined {
 		const registration = this.#registered.get(toolName);
-		if (!registration || !this.#offers(registration)) return undefined;
+		const owner = registration && this.#owner(registration);
+		if (!registration || !owner) return undefined;
 		const { tool } = registration;
 		return {
-			contributor: { kind: ToolCallContributorKind.Client, clientId: registration.clientId },
+			contributor: { kind: ToolCallContributorKind.Client, clientId: owner },
 			toolName: tool.name,
 			displayName: tool.title ?? tool.name,
 		};
@@ -114,6 +150,11 @@ export class ClientTools {
 			if (!clients.some((client) => client.clientId === call.clientId)) this.#fail(toolCallId, CLIENT_LEFT_MESSAGE);
 		}
 		this.#sync();
+	}
+
+	/** Notes who started the turn: of the clients offering a tool, that one runs it. */
+	setTurnClient(clientId: string | undefined): void {
+		this.#turnClient = clientId;
 	}
 
 	/** The client running `toolCallId`, while the call waits for its result. */
@@ -152,34 +193,45 @@ export class ClientTools {
 		this.#settle(toolCallId, { success: false, pastTenseMessage: message, error: { message } });
 	}
 
-	#offers(registration: Registration): boolean {
-		return this.#clients.some(
+	/** The clients offering this tool, in the session's order. */
+	#offering(registration: Registration): SessionActiveClient[] {
+		return this.#clients.filter(
 			(client) =>
-				client.clientId === registration.clientId && client.tools.some((tool) => tool.name === registration.tool.name),
+				clientLabel(client) === registration.label && client.tools.some((tool) => tool.name === registration.tool.name),
 		);
+	}
+
+	/** The client that runs this tool now: the one that started the turn if it offers it, else the first. */
+	#owner(registration: Registration): string | undefined {
+		const offering = this.#offering(registration);
+		return (offering.find((client) => client.clientId === this.#turnClient) ?? offering[0])?.clientId;
 	}
 
 	#sync(): void {
 		const pi = this.#pi;
 		if (!pi) return;
-		const offered = new Set<string>();
+		// One tool per name; the first client offering it supplies its declaration.
+		const offered = new Map<string, { label: string; client: SessionActiveClient; tool: ToolDefinition }>();
 		for (const client of this.#clients) {
 			for (const tool of client.tools) {
-				const name = clientToolName(client.clientId, tool.name);
-				offered.add(name);
-				const previous = this.#registered.get(name);
-				if (
-					previous &&
-					previous.clientId === client.clientId &&
-					sameTool(previous.tool, tool) &&
-					previous.definition.exposure !== "hidden"
-				) {
-					continue;
-				}
-				const definition = this.#definition(name, client, tool);
-				this.#registered.set(name, { clientId: client.clientId, tool, definition });
-				pi.registerTool(definition);
+				const label = clientLabel(client);
+				const name = clientToolName(label, tool.name);
+				if (!offered.has(name)) offered.set(name, { label, client, tool });
 			}
+		}
+		for (const [name, { label, client, tool }] of offered) {
+			const previous = this.#registered.get(name);
+			if (
+				previous &&
+				previous.label === label &&
+				sameTool(previous.tool, tool) &&
+				previous.definition.exposure !== "hidden"
+			) {
+				continue;
+			}
+			const definition = this.#definition(name, label, client, tool);
+			this.#registered.set(name, { label, tool, definition });
+			pi.registerTool(definition);
 		}
 		for (const [name, registration] of this.#registered) {
 			if (offered.has(name) || registration.definition.exposure === "hidden") continue;
@@ -187,9 +239,21 @@ export class ClientTools {
 			this.#registered.set(name, { ...registration, definition: hidden });
 			pi.registerTool(hidden);
 		}
+		if (this.#exposure === "codemode" && offered.size > 0) this.#activateCodemode(pi);
 	}
 
-	#definition(name: string, client: SessionActiveClient, tool: ToolDefinition): PiToolDefinition {
+	/**
+	 * Codemode tools are reached through pi's codemode tool, which is inactive
+	 * until something needs it; pi's MCP extension activates it the same way.
+	 */
+	#activateCodemode(pi: ExtensionAPI): void {
+		const active = pi.getActiveTools();
+		if (active.includes(CODEMODE_TOOL)) return;
+		if (!pi.getAllTools().some((tool) => tool.name === CODEMODE_TOOL)) return;
+		pi.setActiveTools([...active, CODEMODE_TOOL]);
+	}
+
+	#definition(name: string, label: string, client: SessionActiveClient, tool: ToolDefinition): PiToolDefinition {
 		const owner = client.displayName ?? client.clientId;
 		return {
 			name,
@@ -197,14 +261,21 @@ export class ClientTools {
 			description: tool.description?.trim() || `${tool.title ?? tool.name}, provided by ${owner}`,
 			parameters: (tool.inputSchema ?? { type: "object", properties: {} }) as never,
 			...(tool.annotations ? { annotations: annotationsOf(tool.annotations) } : {}),
+			exposure: this.#exposure,
+			namespace: {
+				name: clientNamespace(label),
+				aliases: [label],
+				description: `Tools that ${owner} provides; they run in ${owner}.`,
+			},
 			execute: async (toolCallId, _params, signal, onUpdate) => {
 				const registration = this.#registered.get(name);
-				if (!registration || !this.#offers(registration)) {
+				const runner = registration && this.#owner(registration);
+				if (!registration || !runner) {
 					return failure(`${tool.title ?? tool.name} is no longer available from ${owner}.`);
 				}
 				if (signal?.aborted) return failure("The tool call was cancelled.");
 				const result = await new Promise<ToolCallResult>((resolve) => {
-					this.#pending.set(toolCallId, { clientId: client.clientId, resolve });
+					this.#pending.set(toolCallId, { clientId: runner, resolve });
 					signal?.addEventListener("abort", () => this.#fail(toolCallId, "The tool call was cancelled."), {
 						once: true,
 					});
@@ -216,6 +287,11 @@ export class ClientTools {
 			},
 		};
 	}
+}
+
+/** The codemode namespace of a client's tools, as `mcp__<server>` is for an MCP server's. */
+export function clientNamespace(label: string): string {
+	return `client__${label.replace(/[^A-Za-z0-9_-]/gu, "_")}`;
 }
 
 function sameTool(left: ToolDefinition, right: ToolDefinition): boolean {

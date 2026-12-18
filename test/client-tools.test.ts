@@ -35,11 +35,16 @@ import { clientExecutionId } from "../src/channels/client-executions.ts";
 import { chatUri, sessionUri } from "../src/core/channels.ts";
 import { clientToolName } from "../src/pi/client-tools.ts";
 import { InProcessPiBackend } from "../src/pi/in-process-backend.ts";
+import { CLIENT_TOOL_EXPOSURE_KEY, SessionConfigService } from "../src/pi/session-config.ts";
 import { type Harness, nextClientId, startHarness } from "./harness.ts";
 import { userTurnStarted } from "./support/actions.ts";
+import { must } from "./support/assertions.ts";
 import { eventually } from "./support/async.ts";
 import { usePiEnvironment } from "./support/replay.ts";
 import { assertValid } from "./support/schema.ts";
+
+/** The label the fixture's client joins with; its tools are named after it. */
+const CLIENT_LABEL = "Test client";
 
 const ECHO = {
 	name: "echo",
@@ -76,7 +81,12 @@ interface Fixture {
 }
 
 /** A live host with a real pi backend whose model is scripted by `steps`. */
-async function start(t: TestContext, steps: FauxResponseStep[], activeClientGraceMs = 30_000): Promise<Fixture> {
+async function start(
+	t: TestContext,
+	steps: FauxResponseStep[],
+	activeClientGraceMs = 30_000,
+	config: Record<string, unknown> = { [CLIENT_TOOL_EXPOSURE_KEY]: "direct" },
+): Promise<Fixture> {
 	const { workspace } = usePiEnvironment(t);
 	const requests: Fixture["requests"] = [];
 	const faux = createFauxCore({});
@@ -95,6 +105,8 @@ async function start(t: TestContext, steps: FauxResponseStep[], activeClientGrac
 		sessions: true,
 		workingDirectory: workspace,
 		activeClientGraceMs,
+		clientToolExposureOf: (config) =>
+			new SessionConfigService({ defaultWorkingDirectory: workspace }).clientToolExposureOf(config),
 		createBackend: async (session) => {
 			const backend = await InProcessPiBackend.create({
 				cwd: session.workingDirectory,
@@ -112,7 +124,7 @@ async function start(t: TestContext, steps: FauxResponseStep[], activeClientGrac
 	const id = randomUUID();
 	const session = sessionUri(id);
 	const chat = chatUri(id);
-	await client.request("createSession", { channel: session });
+	await client.request("createSession", { channel: session, config });
 	await client.subscribe(session);
 	await client.subscribe(chat);
 	return { harness, client, clientId, session, chat, requests };
@@ -136,7 +148,7 @@ function toolCalls(fixture: Fixture): ToolCallState[] {
 function join(fixture: Fixture, tools = [ECHO]): void {
 	fixture.client.dispatch(fixture.session, {
 		type: ActionType.SessionActiveClientSet,
-		activeClient: { clientId: fixture.clientId, displayName: "Test client", tools },
+		activeClient: { clientId: fixture.clientId, displayName: CLIENT_LABEL, tools },
 	});
 }
 
@@ -165,7 +177,7 @@ it("runs a client's tool on that client and gives the model its result", async (
 	assert.equal(call?.toolName, "echo");
 	assert.equal(call?.displayName, "Echo");
 	assert.deepEqual(JSON.parse(String(call?.status === ToolCallStatus.Running ? call.toolInput : "")), { text: "hi" });
-	assert.ok(fixture.requests[0]?.tools.includes(clientToolName(fixture.clientId, "echo")));
+	assert.ok(fixture.requests[0]?.tools.includes(clientToolName(CLIENT_LABEL, "echo")));
 	// VS Code runs a client tool only from the session's inputNeeded list, not from the chat.
 	const [request] = sessionState(fixture).inputNeeded ?? [];
 	assert.ok(request?.kind === SessionInputRequestKind.ToolClientExecution);
@@ -315,7 +327,7 @@ it("fails a disconnected client's call once its grace period ends", async (t) =>
 
 it("withdraws a tool from the model when its client stops offering it", async (t) => {
 	const fixture = await start(t, [fauxAssistantMessage("First."), fauxAssistantMessage("Second.")]);
-	const name = clientToolName(fixture.clientId, "echo");
+	const name = clientToolName(CLIENT_LABEL, "echo");
 	join(fixture);
 	await eventually("the client to be active", () => sessionState(fixture).activeClients.length === 1);
 	fixture.client.dispatch(fixture.chat, userTurnStarted("turn-1", "First", new Date().toISOString()));
@@ -403,7 +415,7 @@ it("names a client tool by its client and tool, within the model's limits", () =
 
 it("reports invalid arguments without ever authorizing client execution", async (t) => {
 	const fixture = await start(t, [
-		() => fauxAssistantMessage(fauxToolCall(clientToolName(fixture.clientId, "echo"), {}), { stopReason: "toolUse" }),
+		() => fauxAssistantMessage(fauxToolCall(clientToolName(CLIENT_LABEL, "echo"), {}), { stopReason: "toolUse" }),
 		fauxAssistantMessage("Rejected"),
 	]);
 	join(fixture);
@@ -413,4 +425,126 @@ it("reports invalid arguments without ever authorizing client execution", async 
 	const [call] = toolCalls(fixture);
 	assert.equal(call?.status, ToolCallStatus.Completed);
 	assert.equal(call.success, false);
+});
+
+it("reaches client tools from codemode by default and runs a script's call on the client", async (t) => {
+	const name = clientToolName(CLIENT_LABEL, "echo");
+	const script = `const said = await tools.${name}({ text: "hi" });\nreturn said;`;
+	const fixture = await start(
+		t,
+		[
+			fauxAssistantMessage(fauxToolCall("codemode", { code: script }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("The script got the echo."),
+		],
+		30_000,
+		{},
+	);
+	join(fixture);
+	await eventually("the client to be active", () => sessionState(fixture).activeClients.length === 1);
+
+	fixture.client.dispatch(fixture.chat, userTurnStarted("turn-1", "Echo from a script", new Date().toISOString()));
+	await eventually(
+		"the script's call to reach the client",
+		() => toolCalls(fixture).some((call) => call.toolName === "echo" && call.status === ToolCallStatus.Running),
+		{ timeoutMs: 20_000, intervalMs: 20 },
+	);
+	// Not declared to the model: it reaches the tool only through codemode.
+	assert.equal(fixture.requests[0]?.tools.includes(name), false);
+	assert.ok(fixture.requests[0]?.tools.includes("codemode"));
+	const call = must(toolCalls(fixture).find((candidate) => candidate.toolName === "echo"));
+	assert.deepEqual(call.contributor, { kind: ToolCallContributorKind.Client, clientId: fixture.clientId });
+	assert.deepEqual(JSON.parse(String(call.status === ToolCallStatus.Running ? call.toolInput : "")), { text: "hi" });
+	const [request] = sessionState(fixture).inputNeeded ?? [];
+	assert.equal(request?.kind, SessionInputRequestKind.ToolClientExecution);
+	assertValid("state", "ChatState", chatState(fixture));
+
+	fixture.client.dispatch(fixture.chat, {
+		type: ActionType.ChatToolCallComplete,
+		turnId: "turn-1",
+		toolCallId: call.toolCallId,
+		result: {
+			success: true,
+			pastTenseMessage: "Echoed",
+			content: [{ type: ToolResultContentType.Text, text: "echo: hi" }],
+		},
+	});
+	await eventually("the turn to finish", () => !chatState(fixture).activeTurn, { timeoutMs: 20_000, intervalMs: 20 });
+	const result = fixture.requests[1]?.lastToolResult as { content: { text: string }[] };
+	assert.match(result.content.map((block) => block.text).join(""), /echo: hi/u);
+	assert.deepEqual(sessionState(fixture).inputNeeded ?? [], []);
+	assertValid("state", "ChatState", chatState(fixture));
+});
+
+it("refuses an unknown client tool exposure when a session is created", async (t) => {
+	const fixture = await start(t, [fauxAssistantMessage("Unused.")]);
+	await assert.rejects(
+		fixture.client.request("createSession", {
+			channel: sessionUri(randomUUID()),
+			config: { [CLIENT_TOOL_EXPOSURE_KEY]: "everywhere" },
+		}),
+		/clientToolExposure must be one of/u,
+	);
+});
+
+it("names tools after the client so they stay the same when it reconnects with a new id", async (t) => {
+	const fixture = await start(t, [fauxAssistantMessage("First."), fauxAssistantMessage("Second.")]);
+	const name = clientToolName(CLIENT_LABEL, "echo");
+	join(fixture);
+	await eventually("the client to be active", () => sessionState(fixture).activeClients.length === 1);
+	fixture.client.dispatch(fixture.chat, userTurnStarted("turn-1", "First", new Date().toISOString()));
+	await eventually(
+		"the first turn to finish",
+		() => chatState(fixture).turns.length === 1 && !chatState(fixture).activeTurn,
+	);
+
+	// The same client, restarted with a new id.
+	await fixture.client.unsubscribe(fixture.session);
+	const restarted = await fixture.harness.connect();
+	const clientId = nextClientId();
+	await restarted.initialize({ clientId, protocolVersions: SUPPORTED_PROTOCOL_VERSIONS });
+	await restarted.subscribe(fixture.session);
+	await restarted.subscribe(fixture.chat);
+	restarted.dispatch(fixture.session, {
+		type: ActionType.SessionActiveClientSet,
+		activeClient: { clientId, displayName: CLIENT_LABEL, tools: [ECHO] },
+	});
+	await eventually("the new client to be active", () => sessionState(fixture).activeClients[0]?.clientId === clientId);
+	restarted.dispatch(fixture.chat, userTurnStarted("turn-2", "Second", new Date().toISOString()));
+	await eventually(
+		"the second turn to finish",
+		() => chatState(fixture).turns.length === 2 && !chatState(fixture).activeTurn,
+	);
+
+	assert.deepEqual(
+		fixture.requests.map((request) => request.tools.filter((tool) => tool.endsWith("_echo"))),
+		[[name], [name]],
+	);
+});
+
+it("runs a tool several clients offer on the client that started the turn", async (t) => {
+	const fixture = await start(t, [callEcho, fauxAssistantMessage("Done.")]);
+	join(fixture);
+	const other = await fixture.harness.connect();
+	const otherId = nextClientId();
+	await other.initialize({ clientId: otherId, protocolVersions: SUPPORTED_PROTOCOL_VERSIONS });
+	await other.subscribe(fixture.session);
+	await other.subscribe(fixture.chat);
+	other.dispatch(fixture.session, {
+		type: ActionType.SessionActiveClientSet,
+		activeClient: { clientId: otherId, displayName: CLIENT_LABEL, tools: [ECHO] },
+	});
+	await eventually("both clients to be active", () => sessionState(fixture).activeClients.length === 2);
+
+	other.dispatch(fixture.chat, userTurnStarted("turn-1", "Use the echo tool", new Date().toISOString()));
+	await eventually("the call to run", () => toolCalls(fixture)[0]?.status === ToolCallStatus.Running);
+	assert.equal(fixture.requests[0]?.tools.filter((tool) => tool.endsWith("_echo")).length, 1, "one tool, not two");
+	assert.deepEqual(toolCalls(fixture)[0]?.contributor, { kind: ToolCallContributorKind.Client, clientId: otherId });
+
+	other.dispatch(fixture.chat, {
+		type: ActionType.ChatToolCallComplete,
+		turnId: "turn-1",
+		toolCallId: toolCalls(fixture)[0]?.toolCallId ?? "",
+		result: { success: true, pastTenseMessage: "Echoed", content: [{ type: ToolResultContentType.Text, text: "hi" }] },
+	});
+	await eventually("the turn to finish", () => !chatState(fixture).activeTurn);
 });
