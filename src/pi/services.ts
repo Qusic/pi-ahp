@@ -26,17 +26,25 @@ const BUILT_IN_EXTENSIONS: InlineExtension[] = [
 	{ name: "mcp", factory: createMcpExtension(), replaceable: true, builtin: true },
 ];
 
-/** Builds pi's services for `cwd`, logging its diagnostics and, as its CLI does, extensions that failed to load. */
-export async function createPiServices(cwd: string, log?: (message: string) => void): Promise<AgentSessionServices> {
+/**
+ * Builds pi's services for `cwd`, with the host's own `extensions` beside pi's
+ * built-in ones, logging its diagnostics and, as its CLI does, extensions that
+ * failed to load.
+ */
+export async function createPiServices(
+	cwd: string,
+	log?: (message: string) => void,
+	extensions: readonly InlineExtension[] = [],
+): Promise<AgentSessionServices> {
 	const services = await createAgentSessionServices({
 		cwd,
 		settingsManager: settingsFor(cwd),
-		resourceLoaderOptions: { extensionFactories: BUILT_IN_EXTENSIONS },
+		resourceLoaderOptions: { extensionFactories: [...BUILT_IN_EXTENSIONS, ...extensions] },
 	});
 	for (const { type, message } of services.diagnostics) log?.(`${type}: ${message}`);
-	const extensions = services.resourceLoader.getExtensions();
-	for (const { path, error } of extensions.errors) log?.(`error: ${path}: ${error}`);
-	for (const { path, warning } of extensions.warnings ?? []) log?.(`warning: ${path}: ${warning}`);
+	const loaded = services.resourceLoader.getExtensions();
+	for (const { path, error } of loaded.errors) log?.(`error: ${path}: ${error}`);
+	for (const { path, warning } of loaded.warnings ?? []) log?.(`warning: ${path}: ${warning}`);
 	return services;
 }
 

@@ -16,6 +16,7 @@ import {
 	type AgentSession,
 	type AgentSessionEvent,
 	createAgentSessionFromServices,
+	type ExtensionFactory,
 	type SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ModelSelection } from "@microsoft/agent-host-protocol";
@@ -44,6 +45,7 @@ export interface InProcessBackendOptions {
 export class InProcessPiBackend implements PiBackend {
 	readonly #session: AgentSession;
 	readonly #log: ((message: string) => void) | undefined;
+	readonly #selectionListeners = new Set<() => void>();
 
 	private constructor(session: AgentSession, log: ((message: string) => void) | undefined) {
 		this.#session = session;
@@ -51,9 +53,17 @@ export class InProcessPiBackend implements PiBackend {
 	}
 
 	static async create(options: InProcessBackendOptions): Promise<InProcessPiBackend> {
-		const services = await createPiServices(options.cwd, options.log);
+		// pi loads its extensions while it builds the session, before there is a backend to report to.
+		let backend: InProcessPiBackend | undefined;
+		const report = (): void => {
+			if (backend) backend.#reportSelection();
+		};
+		const services = await createPiServices(options.cwd, options.log, [
+			{ name: "pi-ahp", factory: selectionReporter(report), hidden: true },
+		]);
 		const { session } = await createAgentSessionFromServices({ services, sessionManager: options.sessionManager });
-		return new InProcessPiBackend(session, options.log);
+		backend = new InProcessPiBackend(session, options.log);
+		return backend;
 	}
 
 	/**
@@ -157,6 +167,15 @@ export class InProcessPiBackend implements PiBackend {
 		return { id: modelSelectionId(model), config: { [THINKING_CONFIG_KEY]: this.#session.thinkingLevel } };
 	}
 
+	onSelectionChanged(listener: () => void): () => void {
+		this.#selectionListeners.add(listener);
+		return () => this.#selectionListeners.delete(listener);
+	}
+
+	#reportSelection(): void {
+		for (const listener of this.#selectionListeners) listener();
+	}
+
 	resources(): PiResources {
 		const loader = this.#session.resourceLoader;
 		return { skills: loader.getSkills().skills, prompts: loader.getPrompts().prompts };
@@ -182,4 +201,16 @@ export class InProcessPiBackend implements PiBackend {
 		this.#session.dispose();
 		await this.#session.modelRuntime.settleCredentialWrites();
 	}
+}
+
+/**
+ * The host's own extension, which passes on each switch of model or reasoning
+ * effort. pi tells its extensions of every one, whoever makes it, but tells
+ * its session's listeners only of a change in reasoning effort.
+ */
+function selectionReporter(report: () => void): ExtensionFactory {
+	return (pi) => {
+		pi.on("model_select", report);
+		pi.on("thinking_level_select", report);
+	};
 }

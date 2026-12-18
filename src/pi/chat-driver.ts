@@ -82,6 +82,8 @@ export interface PiBackend {
 	selectModel?(selection: ModelSelection): Promise<void>;
 	/** The model and reasoning effort a new message would use by default. */
 	currentSelection?(): ModelSelection | undefined;
+	/** Calls `listener` on each switch of model or reasoning effort, whoever makes it. */
+	onSelectionChanged?(listener: () => void): () => void;
 	/** The skills and prompt templates the agent loaded, its extensions' included once started. */
 	resources?(): PiResources;
 	/** The commands pi's extensions registered, once started. */
@@ -153,6 +155,8 @@ export class ChatDriver {
 	#taken: string[] = [];
 	/** Last steering-queue length pi reported, to detect a delivery. */
 	#steeringQueueLength = 0;
+	/** Set while a message's selection is applied, which pi reports step by step. */
+	#applyingSelection = false;
 
 	constructor(options: ChatDriverOptions) {
 		this.#host = options.host;
@@ -161,13 +165,20 @@ export class ChatDriver {
 		this.#workingDirectory = options.workingDirectory;
 		this.#recordTurnAnchor = options.recordTurnAnchor;
 		this.#log = options.log;
-		this.#unsubscribe = options.backend.subscribe((event) => {
+		const stopEvents = options.backend.subscribe((event) => {
 			if (event.type === "session_info_changed") {
 				options.onSessionNameChanged?.(event.name);
 				return;
 			}
 			this.#onAgentEvent(event);
 		});
+		const stopSelection = options.backend.onSelectionChanged?.(() => {
+			if (!this.#applyingSelection) this.publishSelection();
+		});
+		this.#unsubscribe = () => {
+			stopEvents();
+			stopSelection?.();
+		};
 	}
 
 	get chatChannel(): URI {
@@ -353,10 +364,13 @@ export class ChatDriver {
 				// session, so quiescence waits for this whole operation rather than only
 				// guarding the eventual prompt call.
 				if (message.model && this.#backend.selectModel) {
+					this.#applyingSelection = true;
 					try {
 						await this.#backend.selectModel(message.model);
 					} catch (error) {
 						this.#log?.(`selectModel failed: ${String(error)}`);
+					} finally {
+						this.#applyingSelection = false;
 					}
 					// Clients start the next message from the draft, so it follows this choice.
 					this.publishSelection();
@@ -588,6 +602,10 @@ export class ChatDriver {
 	 * their input from {@link ChatState.draft}, so its selection is how a host
 	 * says which model and reasoning effort are in effect. Only the selection is
 	 * the host's; the rest of the draft is left as it is.
+	 *
+	 * It runs when pi starts, once a message's selection is applied, and whenever
+	 * pi switches on its own, as an extension can. In between, a client may keep
+	 * its pick for the next message there.
 	 */
 	publishSelection(): void {
 		const selection = this.#backend.currentSelection?.();

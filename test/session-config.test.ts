@@ -140,12 +140,16 @@ describe("resolveSessionConfig", () => {
 	});
 });
 
-/** A backend that records, in order, the models it was given and the prompts it ran. */
+/**
+ * A backend that records, in order, the models it was given and the prompts it
+ * ran, and reports each switch of selection as pi does.
+ */
 class SelectionRecordingBackend implements PiBackend {
 	readonly calls: Array<{ select: ModelSelection } | { prompt: string }> = [];
 	current: ModelSelection = { id: "default-model", config: { [THINKING_CONFIG_KEY]: "medium" } };
 
 	#listeners = new Set<(event: AgentSessionEvent) => void>();
+	#selectionListeners = new Set<() => void>();
 
 	subscribe(listener: (event: AgentSessionEvent) => void): () => void {
 		this.#listeners.add(listener);
@@ -169,11 +173,24 @@ class SelectionRecordingBackend implements PiBackend {
 
 	async selectModel(selection: ModelSelection): Promise<void> {
 		this.calls.push({ select: selection });
-		this.current = selection;
+		// As pi does: the model first, at a reasoning effort of its own, then the effort.
+		this.switchTo({ id: selection.id, config: { [THINKING_CONFIG_KEY]: "medium" } });
+		this.switchTo(selection);
 	}
 
 	currentSelection(): ModelSelection {
 		return this.current;
+	}
+
+	onSelectionChanged(listener: () => void): () => void {
+		this.#selectionListeners.add(listener);
+		return () => this.#selectionListeners.delete(listener);
+	}
+
+	/** Switches the way pi does, reporting it. */
+	switchTo(selection: ModelSelection): void {
+		this.current = selection;
+		for (const listener of this.#selectionListeners) listener();
 	}
 }
 
@@ -228,6 +245,17 @@ describe("model selection", () => {
 		rmSync(metadataDir, { recursive: true, force: true });
 	});
 
+	function chatState(): ChatState {
+		return host.store.get(chat) as ChatState;
+	}
+
+	async function untilFinished(turnId: string): Promise<void> {
+		await eventually(
+			`${turnId} to finish`,
+			() => !chatState().activeTurn && chatState().turns.some((turn) => turn.id === turnId),
+		);
+	}
+
 	it("has a model selected before the agent has even started", async () => {
 		// Starting an agent takes seconds. A client that subscribes in the
 		// meantime would otherwise find an empty picker and be unable to send.
@@ -250,8 +278,7 @@ describe("model selection", () => {
 		// There is no protocol field for "the default model"; a client
 		// initialises its input from `draft`, so this is how a host answers. The
 		// backend must also correct a stale config for the same model id.
-		const state = host.store.get(chat) as ChatState;
-		assert.deepEqual(state.draft?.model, { id: "default-model", config: { [THINKING_CONFIG_KEY]: "medium" } });
+		assert.deepEqual(chatState().draft?.model, { id: "default-model", config: { [THINKING_CONFIG_KEY]: "medium" } });
 	});
 
 	it("applies the model a client picked, before the prompt runs", async () => {
@@ -308,10 +335,55 @@ describe("model selection", () => {
 			startedAt: new Date().toISOString(),
 			message: { text: "switch", origin: { kind: MessageKind.User }, model: switched },
 		});
-		await eventually("the turn to finish", () =>
-			(host.store.get(chat) as ChatState).turns.some((turn) => turn.id === "t-switch"),
-		);
+		await untilFinished("t-switch");
 
-		assert.deepEqual((host.store.get(chat) as ChatState).draft, { ...composing, model: switched });
+		assert.deepEqual(chatState().draft, { ...composing, model: switched });
+	});
+
+	it("puts a message's selection in the draft once pi has applied it, not each step on the way", async () => {
+		const drafts: Array<ModelSelection | undefined> = [];
+		const stop = host.onActionCommitted((channel, action) => {
+			if (channel === chat && action.type === ActionType.ChatDraftChanged) drafts.push(action.draft?.model);
+		});
+		try {
+			const picked = { id: "stepped-model", config: { [THINKING_CONFIG_KEY]: "high" } };
+			client.dispatch(chat, {
+				type: ActionType.ChatTurnStarted,
+				turnId: "t-steps",
+				startedAt: new Date().toISOString(),
+				message: { text: "switch in steps", origin: { kind: MessageKind.User }, model: picked },
+			});
+			await untilFinished("t-steps");
+
+			assert.deepEqual(drafts, [picked]);
+		} finally {
+			stop();
+		}
+	});
+
+	it("keeps the model a client put in the draft while pi keeps its own", async () => {
+		// VS Code keeps the model picked for the next message in the draft.
+		const next: Message = {
+			text: "",
+			origin: { kind: MessageKind.User },
+			model: { id: "picked-for-later", config: { [THINKING_CONFIG_KEY]: "high" } },
+		};
+		client.dispatch(chat, { type: ActionType.ChatDraftChanged, draft: next });
+		client.dispatch(chat, {
+			type: ActionType.ChatTurnStarted,
+			turnId: "t-kept",
+			startedAt: new Date().toISOString(),
+			message: { text: "no pick on this one", origin: { kind: MessageKind.User } },
+		});
+		await untilFinished("t-kept");
+
+		assert.deepEqual(chatState().draft, next);
+	});
+
+	it("follows a switch pi makes on its own, as an extension can", () => {
+		const switched = { id: "extension-model", config: { [THINKING_CONFIG_KEY]: "minimal" } };
+		backend.switchTo(switched);
+
+		assert.deepEqual(chatState().draft?.model, switched);
 	});
 });
