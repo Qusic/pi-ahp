@@ -255,9 +255,13 @@ describe("in-process pi navigation", () => {
 
 		assert.equal(must(chatState().turns.find((done) => done.id === "compact")).state, TurnState.Complete);
 
+		// The last turn's actions may still be on their way to the client.
+		await client.ping();
 		const subscription = client.attachSubscription(chat);
 		client.dispatch(chat, { type: ActionType.ChatTruncated, turnId: "compact" });
 		const echo = must((await subscription.next()).value);
+		assert.equal(echo.type, "action");
+		assert.equal(echo.params.action.type, ActionType.ChatTruncated);
 		assert.equal(echo.params.rejectionReason, undefined);
 		assert.deepEqual(
 			chatState().turns.map((done) => done.id),
