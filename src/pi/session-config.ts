@@ -24,10 +24,14 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { fileUriToPath } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
+import { CLIENT_TOOL_EXPOSURES, type ClientToolExposure } from "./client-tools.ts";
 import { chooseProjectTrust, type ProjectTrust, readProjectTrust } from "./project-trust.ts";
 
 /** Config key for whether the session's folder is trusted; see project-trust.ts. */
 export const PROJECT_TRUST_KEY = "projectTrust";
+
+/** How the session's model reaches the tools its active clients provide. */
+export const CLIENT_TOOL_EXPOSURE_KEY = "clientToolExposure";
 
 export interface SessionConfigOptions {
 	readonly defaultWorkingDirectory: string;
@@ -54,12 +58,27 @@ export class SessionConfigService {
 			: this.#options.defaultWorkingDirectory;
 		const trust = readProjectTrust(workingDirectory);
 		const answer = params.config?.[PROJECT_TRUST_KEY];
+		const exposure = params.config?.[CLIENT_TOOL_EXPOSURE_KEY];
 		return {
 			schema: {
 				type: "object",
-				properties: { [PROJECT_TRUST_KEY]: projectTrustProperty(trust) },
+				properties: {
+					[PROJECT_TRUST_KEY]: projectTrustProperty(trust),
+					[CLIENT_TOOL_EXPOSURE_KEY]: {
+						type: "string",
+						title: "Client tools",
+						description:
+							"How the model reaches the tools clients provide: from codemode scripts, or declared to it directly. Fixed once the session exists.",
+						enum: [...CLIENT_TOOL_EXPOSURES],
+						enumLabels: ["From codemode scripts", "Declared directly"],
+						default: "codemode",
+					},
+				},
 			},
-			values: { [PROJECT_TRUST_KEY]: trust.gated && typeof answer === "boolean" ? answer : trust.trusted },
+			values: {
+				[PROJECT_TRUST_KEY]: trust.gated && typeof answer === "boolean" ? answer : trust.trusted,
+				[CLIENT_TOOL_EXPOSURE_KEY]: isClientToolExposure(exposure) ? exposure : "codemode",
+			},
 		};
 	}
 
@@ -87,6 +106,18 @@ export class SessionConfigService {
 		}
 	}
 
+	/** The client tool exposure a client chose with `createSession`; refuses one this host does not know. */
+	clientToolExposureOf(config: Readonly<Record<string, unknown>> | undefined): ClientToolExposure | undefined {
+		const exposure = config?.[CLIENT_TOOL_EXPOSURE_KEY];
+		if (exposure === undefined) return undefined;
+		if (!isClientToolExposure(exposure)) {
+			throw ProtocolError.invalidParams(
+				`${CLIENT_TOOL_EXPOSURE_KEY} must be one of: ${CLIENT_TOOL_EXPOSURES.join(", ")}`,
+			);
+		}
+		return exposure;
+	}
+
 	/**
 	 * No dynamic values to enumerate.
 	 *
@@ -96,6 +127,10 @@ export class SessionConfigService {
 	completions(_params: SessionConfigCompletionsParams): SessionConfigCompletionsResult {
 		return { items: [] };
 	}
+}
+
+function isClientToolExposure(value: unknown): value is ClientToolExposure {
+	return CLIENT_TOOL_EXPOSURES.includes(value as ClientToolExposure);
 }
 
 function projectTrustProperty(trust: ProjectTrust): SessionConfigPropertySchema {

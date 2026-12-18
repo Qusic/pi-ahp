@@ -35,6 +35,7 @@ import {
 	ResponsePartKind,
 	type StateAction,
 	ToolCallConfirmationReason,
+	type ToolCallContributor,
 } from "@microsoft/agent-host-protocol";
 import {
 	COMPACTING_ACTIVITY,
@@ -91,6 +92,14 @@ export interface TurnMapperOptions {
 	readonly workingDirectory?: string;
 	/** The pending entry an injected user message delivers, if any; its turn then starts from that entry. */
 	readonly takeSteering?: () => PendingMessage | undefined;
+	/** The client that runs a tool, when an active client provides it, and the tool's own name. */
+	readonly clientCall?: (
+		toolName: string,
+	) =>
+		| { readonly contributor: ToolCallContributor; readonly toolName: string; readonly displayName: string }
+		| undefined;
+	/** Whether the owning client already reported a call's result. */
+	readonly completedByClient?: (toolCallId: string) => boolean;
 }
 
 /** One assistant message as it streams. Its content indices start again at 0. */
@@ -114,6 +123,9 @@ interface TurnInFlight {
 	reasoning: ReasoningRun | undefined;
 	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
 	readonly liveToolCalls: Map<string, string>;
+	/** Calls an active client runs: the client reports their progress and result, not pi. */
+	readonly clientToolCalls: Set<string>;
+	readonly awaitingExecution: Map<string, Extract<StateAction, { type: ActionType.ChatToolCallReady }>>;
 	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
 	result: TurnResult;
 }
@@ -130,6 +142,8 @@ function turnInFlight(id: string, startedAt: number): TurnInFlight {
 		message: messageInFlight(),
 		reasoning: undefined,
 		liveToolCalls: new Map(),
+		clientToolCalls: new Set(),
+		awaitingExecution: new Map(),
 		result: { outcome: "complete" },
 	};
 }
@@ -179,14 +193,21 @@ export class TurnMapper {
 			case "message_end":
 				return this.#onMessageEnd(event as PiMessageEnd);
 			case "tool_execution_start":
-				// The tool is about to run: say which one, and with what.
-				return this.#setActivity(
-					describeToolCall(
-						(event as { toolName: string }).toolName,
-						(event as { args?: unknown }).args,
-						this.#options.workingDirectory,
+				return [
+					// A codemode script's call to a client tool never streams as part of
+					// a message, so it enters the turn here.
+					...this.#onNestedToolStart(
+						event as { toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string },
 					),
-				);
+					// The tool is about to run: say which one, and with what.
+					...this.#setActivity(
+						describeToolCall(
+							(event as { toolName: string }).toolName,
+							(event as { args?: unknown }).args,
+							this.#options.workingDirectory,
+						),
+					),
+				];
 			case "tool_execution_update":
 				return this.#onToolUpdate(event as { toolCallId: string; partialResult?: unknown });
 			case "tool_execution_end":
@@ -469,15 +490,18 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
-		const toolName = block.name ?? "tool";
+		const piName = block.name ?? "tool";
+		const client = this.#options.clientCall?.(piName);
+		if (client) this.#turn.clientToolCalls.add(toolCallId);
 		return [
 			...this.#endReasoning(),
 			{
 				type: ActionType.ChatToolCallStart,
 				turnId: this.turnId,
 				toolCallId,
-				toolName,
-				displayName: toolName,
+				toolName: client?.toolName ?? piName,
+				displayName: client?.displayName ?? piName,
+				...(client ? { contributor: client.contributor } : {}),
 			},
 		];
 	}
@@ -523,27 +547,82 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
-		const { invocationMessage, toolInput, finished } = toolCallDescription(
+		const described = toolCallDescription(
 			delta.toolCall?.name ?? "tool",
 			delta.toolCall?.arguments,
 			this.#options.workingDirectory,
 		);
+		const { invocationMessage, finished } = described;
+		// The client running a client tool reads its arguments from `toolInput`, as JSON.
+		const toolInput = this.#turn.clientToolCalls.has(toolCallId)
+			? JSON.stringify(delta.toolCall?.arguments ?? {})
+			: described.toolInput;
 		this.#turn.liveToolCalls.set(toolCallId, finished);
+		const ready = {
+			type: ActionType.ChatToolCallReady,
+			turnId: this.turnId,
+			toolCallId,
+			invocationMessage,
+			...(toolInput !== undefined ? { toolInput } : {}),
+			confirmed: ToolCallConfirmationReason.Setting,
+		} as const;
+		// A model can keep streaming other calls before pi validates and runs
+		// this one. Sending Ready here would let the client execute too early.
+		if (!this.#turn.clientToolCalls.has(toolCallId)) return [ready];
+		this.#turn.awaitingExecution.set(toolCallId, ready);
+		return [];
+	}
+
+	/**
+	 * A client tool call a codemode script made through `ctx.executeTool()`. pi
+	 * reports it only as tool execution events carrying `parentToolCallId`, and
+	 * keeps it out of the transcript. It enters the turn as a client call the
+	 * way a streamed one does, and is released to its client on the first
+	 * update, once pi runs it. Other nested calls stay inside the script's call.
+	 */
+	#onNestedToolStart(event: {
+		toolCallId: string;
+		toolName: string;
+		args?: unknown;
+		parentToolCallId?: string;
+	}): StateAction[] {
+		if (!event.parentToolCallId) return [];
+		const client = this.#options.clientCall?.(event.toolName);
+		if (!client) return [];
+		const { toolCallId } = event;
+		this.#turn.clientToolCalls.add(toolCallId);
+		const { invocationMessage, finished } = toolCallDescription(
+			event.toolName,
+			event.args,
+			this.#options.workingDirectory,
+		);
+		this.#turn.liveToolCalls.set(toolCallId, finished);
+		this.#turn.awaitingExecution.set(toolCallId, {
+			type: ActionType.ChatToolCallReady,
+			turnId: this.turnId,
+			toolCallId,
+			invocationMessage,
+			toolInput: JSON.stringify(event.args ?? {}),
+			confirmed: ToolCallConfirmationReason.Setting,
+		});
 		return [
 			{
-				type: ActionType.ChatToolCallReady,
+				type: ActionType.ChatToolCallStart,
 				turnId: this.turnId,
 				toolCallId,
-				invocationMessage,
-				...(toolInput !== undefined ? { toolInput } : {}),
-				confirmed: ToolCallConfirmationReason.Setting,
+				toolName: client.toolName,
+				displayName: client.displayName,
+				contributor: client.contributor,
 			},
 		];
 	}
 
 	#onToolUpdate(event: { toolCallId: string; partialResult?: unknown }): StateAction[] {
-		if (!this.#turn.liveToolCalls.has(event.toolCallId)) {
-			return [];
+		if (!this.#turn.liveToolCalls.has(event.toolCallId)) return [];
+		if (this.#turn.clientToolCalls.has(event.toolCallId)) {
+			const ready = this.#turn.awaitingExecution.get(event.toolCallId);
+			this.#turn.awaitingExecution.delete(event.toolCallId);
+			return ready ? [ready] : [];
 		}
 		const content = toolResultContent(event.partialResult);
 		return content
@@ -564,8 +643,25 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.liveToolCalls.delete(event.toolCallId);
+		// A client tool's result is reported by its client, once. The host reports
+		// it only when the call ended without one, such as when the client left.
+		if (this.#turn.clientToolCalls.delete(event.toolCallId) && this.#options.completedByClient?.(event.toolCallId)) {
+			return [];
+		}
 		const result = toolCallResult(finished, event.result, event.isError === true);
-		return [{ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId: event.toolCallId, result }];
+		const complete = {
+			type: ActionType.ChatToolCallComplete,
+			turnId: this.turnId,
+			toolCallId: event.toolCallId,
+			result,
+		} as const;
+		const skipped = this.#turn.awaitingExecution.get(event.toolCallId);
+		if (!skipped) return [complete];
+		// Pi rejected the call before execute. AHP cannot complete a streaming
+		// call directly. Advance it without authorizing client execution.
+		this.#turn.awaitingExecution.delete(event.toolCallId);
+		const { confirmed: _, ...unconfirmed } = skipped;
+		return [unconfirmed, complete];
 	}
 
 	// ── Turn termination ────────────────────────────────────────────────────

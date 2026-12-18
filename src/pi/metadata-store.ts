@@ -167,6 +167,8 @@ export class MetadataStore {
 		this.sessions = new MetadataNamespace(root, "session", {
 			archive: { schema: z.boolean(), default: false },
 			read: { schema: z.boolean(), default: false },
+			/** How the session's model reaches client tools, fixed when it is created. */
+			"client-tool-exposure": { schema: z.enum(["codemode", "direct"]).nullable(), default: null },
 		});
 		this.clients = new MetadataNamespace(root, "client", {
 			webhook: {

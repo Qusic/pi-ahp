@@ -120,6 +120,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 			InProcessPiBackend.create({
 				cwd: session.workingDirectory,
 				sessionManager: session.sessionManager,
+				clientTools: session.clientTools,
 				log: (message) => options.log?.(`[pi ${session.sessionId}] ${message}`),
 			}));
 
@@ -132,6 +133,7 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 		createSessionManager: options.sessionStorage.createSessionManager,
 		defaultSelection: fallbackSelection,
 		applySessionConfig: (directory, config) => sessionConfig.applyAtCreation(directory, config),
+		clientToolExposureOf: (config) => sessionConfig.clientToolExposureOf(config),
 		deleteFile: options.deleteFile ?? deleteSessionFile,
 		findSessionFile: (id) => catalogue.findSessionFile(id),
 		...(options.log ? { log: options.log } : {}),
@@ -194,10 +196,10 @@ export async function createPiHost(options: PiHostOptions): Promise<PiHost> {
 			},
 		},
 		sessions: {
-			create(params: CreateSessionParams): void | Promise<void> {
+			create(params: CreateSessionParams, clientId: string): void | Promise<void> {
 				// The registry's narrower structural type makes the unsupported optional
-				// fields explicit: config, activeClient, and progressToken are ignored.
-				return sessions.create(params);
+				// field explicit: progressToken is ignored.
+				return sessions.create(params, clientId);
 			},
 			async dispose(channel: URI): Promise<void> {
 				const sessionId = sessions.get(channel)?.sessionId;

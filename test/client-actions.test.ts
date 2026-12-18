@@ -218,7 +218,7 @@ describe("pi client-action policy", () => {
 				{ type: ActionType.SessionConfigChanged, config: { probe: true } },
 			]),
 			...rejected(chat, /no mutable configuration/, [{ type: ActionType.ChatConfigChanged, config: { probe: true } }]),
-			...rejected(chat, /client tool execution or confirmation/, [
+			...rejected(chat, /does not ask for tool confirmation/, [
 				{
 					type: ActionType.ChatToolCallConfirmed,
 					turnId: "turn",
@@ -226,13 +226,16 @@ describe("pi client-action policy", () => {
 					approved: false,
 					reason: ToolCallCancellationReason.Denied,
 				},
+				{ type: ActionType.ChatToolCallResultConfirmed, turnId: "turn", toolCallId: "tool", approved: true },
+			]),
+			// Client tool results are accepted only for a call that client owns; see client-tools.test.ts.
+			...rejected(chat, /No client tool call is waiting/, [
 				{
 					type: ActionType.ChatToolCallComplete,
 					turnId: "turn",
 					toolCallId: "tool",
 					result: { success: false, pastTenseMessage: "Failed" },
 				},
-				{ type: ActionType.ChatToolCallResultConfirmed, turnId: "turn", toolCallId: "tool", approved: true },
 				{ type: ActionType.ChatToolCallContentChanged, turnId: "turn", toolCallId: "tool", content: [] },
 			]),
 			...rejected(chat, /cannot resume an errored turn/, [{ type: ActionType.ChatTurnResume, turnId: "turn" }]),
