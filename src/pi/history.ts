@@ -36,6 +36,7 @@ import {
 	agentRunFailure,
 	COMPACTION_NOTICE,
 	compactionNotification,
+	type PiToolCall,
 	type PiUsage,
 	reasoningSeparator,
 	type TurnResult,
@@ -125,6 +126,8 @@ interface PendingTurn {
 }
 
 interface RebuildOptions {
+	/** The session the entries belong to, which names the terminals of its shell commands. */
+	readonly sessionId: string;
 	/** Prefix for generated turn ids; only needs to be stable within a chat. */
 	readonly turnIdPrefix?: string;
 	/** Renders tool paths relative to it, as the live mapper does. */
@@ -158,13 +161,13 @@ export const CLEAR_ALL_ANCHOR = "";
  * tool results, and compaction notices until the next user message. A Pi run
  * may retry across several assistant messages without starting a new AHP turn.
  */
-function rebuildHistory(entries: readonly SessionEntry[], options: RebuildOptions = {}): RebuiltHistory {
+function rebuildHistory(entries: readonly SessionEntry[], options: RebuildOptions): RebuiltHistory {
 	const prefix = options.turnIdPrefix ?? "turn";
 	const turns: Turn[] = [];
 	const anchors = new Map<string, string>();
 	let current: PendingTurn | undefined;
-	/** toolCallId → where its call is in `current.parts`, and how it reads once finished. */
-	let toolCallParts = new Map<string, { index: number; finished: string }>();
+	/** toolCallId → where its call is in `current.parts`, and the call. */
+	let toolCallParts = new Map<string, { index: number; call: PiToolCall }>();
 
 	const closeTurn = (): void => {
 		if (!current) {
@@ -288,7 +291,10 @@ function rebuildHistory(entries: readonly SessionEntry[], options: RebuildOption
 							block.arguments,
 							options.workingDirectory,
 						);
-						toolCallParts.set(block.id, { index: turn.parts.length, finished });
+						toolCallParts.set(block.id, {
+							index: turn.parts.length,
+							call: { sessionId: options.sessionId, toolCallId: block.id, toolName, finished },
+						});
 						turn.parts.push({
 							kind: ResponsePartKind.ToolCall,
 							toolCall: {
@@ -318,18 +324,18 @@ function rebuildHistory(entries: readonly SessionEntry[], options: RebuildOption
 				current.entryIds.add(entry.id);
 				current.anchor = entry.id;
 				current.endedAt = entry.timestamp;
-				const call = message.toolCallId ? toolCallParts.get(message.toolCallId) : undefined;
-				if (call === undefined) break;
-				const existing = current.parts[call.index] as { toolCall: Record<string, unknown> } | undefined;
+				const part = message.toolCallId ? toolCallParts.get(message.toolCallId) : undefined;
+				if (part === undefined) break;
+				const existing = current.parts[part.index] as { toolCall: Record<string, unknown> } | undefined;
 				if (!existing) {
 					break;
 				}
-				current.parts[call.index] = {
+				current.parts[part.index] = {
 					kind: ResponsePartKind.ToolCall,
 					toolCall: {
 						...existing.toolCall,
 						status: ToolCallStatus.Completed,
-						...toolCallResult(call.finished, message, message.isError === true),
+						...toolCallResult(part.call, message, message.isError === true),
 					},
 				} as ResponsePart;
 				break;
@@ -365,5 +371,9 @@ export function rebuildHistoryFromSession(
 	manager: SessionManager,
 	options: { readonly turnIdPrefix?: string } = {},
 ): RebuiltHistory {
-	return rebuildHistory(manager.getBranch(), { ...options, workingDirectory: manager.getCwd() });
+	return rebuildHistory(manager.getBranch(), {
+		...options,
+		sessionId: manager.getSessionId(),
+		workingDirectory: manager.getCwd(),
+	});
 }

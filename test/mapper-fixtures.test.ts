@@ -38,7 +38,7 @@ interface Replayed {
 }
 
 function replay(fixture: RecordedFixture): Replayed {
-	const mapper = new TurnMapper(TURN_ID, 0);
+	const mapper = new TurnMapper(TURN_ID, 0, { sessionId: "replay" });
 	const actions: StateAction[] = [userTurnStarted(TURN_ID, fixture.prompt, "1970-01-01T00:00:00.000Z")];
 	for (const event of fixture.events) {
 		actions.push(...mapper.handle(event));

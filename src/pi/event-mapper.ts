@@ -46,6 +46,7 @@ import {
 import {
 	agentRunFailure,
 	compactionNotification,
+	type PiToolCall,
 	type PiUsage,
 	reasoningSeparator,
 	type TurnResult,
@@ -87,6 +88,8 @@ interface PiMessageEnd {
 }
 
 export interface TurnMapperOptions {
+	/** The session the turn belongs to, which names the terminals of its shell commands. */
+	readonly sessionId: string;
 	/** Renders tool paths relative to it, so activity reads as `Reading src/x.ts`. */
 	readonly workingDirectory?: string;
 	/** The pending entry an injected user message delivers, if any; its turn then starts from that entry. */
@@ -112,8 +115,8 @@ interface TurnInFlight {
 	message: MessageInFlight;
 	/** Reasoning still running; it can span blocks and messages. */
 	reasoning: ReasoningRun | undefined;
-	/** Tool calls that reached `ready` and have not completed, against how each should be described once it ends. */
-	readonly liveToolCalls: Map<string, string>;
+	/** Tool calls that reached `ready` and have not completed. */
+	readonly liveToolCalls: Map<string, PiToolCall>;
 	/** Provisional, overridden if the owning prompt rejects or is cancelled. */
 	result: TurnResult;
 }
@@ -156,7 +159,7 @@ export class TurnMapper {
 	/** Last activity emitted, so unchanged descriptions are not re-sent. */
 	#activity: string | undefined;
 
-	constructor(turnId: string, startedAt: number = Date.now(), options: TurnMapperOptions = {}) {
+	constructor(turnId: string, startedAt: number, options: TurnMapperOptions) {
 		this.#rootTurnId = turnId;
 		this.#turn = turnInFlight(turnId, startedAt);
 		this.#options = options;
@@ -523,12 +526,13 @@ export class TurnMapper {
 			return [];
 		}
 		this.#turn.message.toolCalls.set(contentIndex, toolCallId);
+		const toolName = delta.toolCall?.name ?? "tool";
 		const { invocationMessage, toolInput, finished } = toolCallDescription(
-			delta.toolCall?.name ?? "tool",
+			toolName,
 			delta.toolCall?.arguments,
 			this.#options.workingDirectory,
 		);
-		this.#turn.liveToolCalls.set(toolCallId, finished);
+		this.#turn.liveToolCalls.set(toolCallId, { sessionId: this.#options.sessionId, toolCallId, toolName, finished });
 		return [
 			{
 				type: ActionType.ChatToolCallReady,
@@ -559,12 +563,12 @@ export class TurnMapper {
 	}
 
 	#onToolEnd(event: { toolCallId: string; result?: unknown; isError?: boolean }): StateAction[] {
-		const finished = this.#turn.liveToolCalls.get(event.toolCallId);
-		if (finished === undefined) {
+		const call = this.#turn.liveToolCalls.get(event.toolCallId);
+		if (call === undefined) {
 			return [];
 		}
 		this.#turn.liveToolCalls.delete(event.toolCallId);
-		const result = toolCallResult(finished, event.result, event.isError === true);
+		const result = toolCallResult(call, event.result, event.isError === true);
 		return [{ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId: event.toolCallId, result }];
 	}
 

@@ -100,6 +100,7 @@ export interface PiBackend {
 
 export interface ChatDriverOptions {
 	readonly host: AhpHost;
+	readonly sessionId: string;
 	readonly chatChannel: URI;
 	readonly backend: PiBackend;
 	readonly workingDirectory?: string;
@@ -126,6 +127,7 @@ interface ActiveRun {
 
 export class ChatDriver {
 	readonly #host: AhpHost;
+	readonly #sessionId: string;
 	readonly #chatChannel: URI;
 	readonly #backend: PiBackend;
 	/** Used to render tool paths relative to the workspace in activity strings. */
@@ -160,6 +162,7 @@ export class ChatDriver {
 
 	constructor(options: ChatDriverOptions) {
 		this.#host = options.host;
+		this.#sessionId = options.sessionId;
 		this.#chatChannel = options.chatChannel;
 		this.#backend = options.backend;
 		this.#workingDirectory = options.workingDirectory;
@@ -338,6 +341,7 @@ export class ChatDriver {
 		this.#persistedInputTurns.clear();
 		const run: ActiveRun = {
 			mapper: new TurnMapper(turnId, Date.now(), {
+				sessionId: this.#sessionId,
 				...(this.#workingDirectory ? { workingDirectory: this.#workingDirectory } : {}),
 				takeSteering: () => this.#takeInjectedSteering(),
 			}),

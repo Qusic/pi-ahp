@@ -122,13 +122,14 @@ function withoutIdsOrTiming(turn: Turn): unknown {
 
 /** Maps each independent prompt run and removes timing and generated IDs. */
 function ahpBehavior(
+	sessionId: string,
 	events: readonly AgentSessionEvent[],
 	prompt: string,
 	shape: (turn: Turn) => unknown = turnShape,
 ): unknown[] {
 	return settledRuns(events).map((run, index) => {
 		const turnId = `replay-${index}`;
-		const mapper = new TurnMapper(turnId, 0);
+		const mapper = new TurnMapper(turnId, 0, { sessionId });
 		const actions: StateAction[] = [
 			userTurnStarted(turnId, index === 0 ? prompt : `follow-up-${index}`, "1970-01-01T00:00:00.000Z"),
 		];
@@ -161,8 +162,8 @@ describe("recorded provider streams preserve AHP-visible behavior", { concurrenc
 			assert.ok(fixture.turns.length > 0, `${fixture.name}: no recorded provider turns`);
 			const { events } = await replayTurns(fixture, scenario, environment);
 			assert.deepEqual(
-				ahpBehavior(events, fixture.prompt),
-				ahpBehavior(fixture.events, fixture.prompt),
+				ahpBehavior("replay", events, fixture.prompt),
+				ahpBehavior("replay", fixture.events, fixture.prompt),
 				`${fixture.name}: current pi events no longer produce the recorded AHP behavior`,
 			);
 		});
@@ -186,9 +187,10 @@ describe("history reloaded from pi's session file reads as it did live", { concu
 		if (scenario.followUp?.compact) continue;
 		it(fixture.name, async () => {
 			const { events, sessionFile } = await replayTurns(fixture, scenario, environment);
+			const session = SessionManager.open(sessionFile);
 			assert.deepEqual(
-				rebuildHistoryFromSession(SessionManager.open(sessionFile)).turns.map(withoutIdsOrTiming),
-				ahpBehavior(events, fixture.prompt, withoutIdsOrTiming).flat(),
+				rebuildHistoryFromSession(session).turns.map(withoutIdsOrTiming),
+				ahpBehavior(session.getSessionId(), events, fixture.prompt, withoutIdsOrTiming).flat(),
 			);
 		});
 	}

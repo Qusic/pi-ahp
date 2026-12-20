@@ -90,3 +90,11 @@ export function chatIdFromUri(uri: URI): string | undefined {
 export function chatUri(chatId: string): URI {
 	return `${CHAT_SCHEME}/${chatId}`;
 }
+
+/**
+ * The terminal a tool call's shell output is reported under. It carries the
+ * session, since a forked session repeats its parent's tool call ids.
+ */
+export function toolTerminalUri(sessionId: string, toolCallId: string): URI {
+	return `${TERMINAL_SCHEME}/${sessionId}/${encodeURIComponent(toolCallId)}`;
+}

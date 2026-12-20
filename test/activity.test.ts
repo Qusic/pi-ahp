@@ -62,7 +62,7 @@ describe("activity descriptions", () => {
 });
 
 function run(events: AgentSessionEvent[]): { actions: StateAction[]; state: ChatState } {
-	const mapper = new TurnMapper("t", 0, { workingDirectory: "/ws" });
+	const mapper = new TurnMapper("t", 0, { sessionId: "s", workingDirectory: "/ws" });
 	const actions: StateAction[] = [userTurnStarted("t", "go", "1970-01-01T00:00:00.000Z")];
 	for (const e of events) {
 		actions.push(...mapper.handle(e));
@@ -154,7 +154,7 @@ describe("activity over a turn", () => {
 	});
 
 	it("clears it on a cancelled turn too", () => {
-		const mapper = new TurnMapper("t", 0);
+		const mapper = new TurnMapper("t", 0, { sessionId: "s" });
 		mapper.handle(event({ type: "agent_start" }));
 		const closing = mapper.finish({ outcome: "cancelled" });
 

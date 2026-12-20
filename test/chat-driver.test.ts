@@ -978,10 +978,11 @@ describe("chat driver — backend failure", () => {
 
 describe("chat driver — prompt settlement", () => {
 	it("completes a prompt handled without an agent run", async (t) => {
-		const chat = chatUri(randomUUID());
+		const sessionId = randomUUID();
+		const chat = chatUri(sessionId);
 		const host = new AhpHost();
 		host.store.create(chat, initialChatState(chat, "Test chat"));
-		const driver = new ChatDriver({ host, chatChannel: chat, backend: stubBackend() });
+		const driver = new ChatDriver({ host, sessionId, chatChannel: chat, backend: stubBackend() });
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("handled", "/command", new Date().toISOString());
 		host.dispatchServerAction(chat, started);
@@ -992,7 +993,8 @@ describe("chat driver — prompt settlement", () => {
 	});
 
 	it("closes injected turns separately and records both turn IDs", async (t) => {
-		const chat = chatUri(randomUUID());
+		const sessionId = randomUUID();
+		const chat = chatUri(sessionId);
 		const host = new AhpHost();
 		host.store.create(chat, initialChatState(chat, "Test chat"));
 		const anchors: string[] = [];
@@ -1017,7 +1019,13 @@ describe("chat driver — prompt settlement", () => {
 					notify(event as AgentSessionEvent);
 			},
 		});
-		const driver = new ChatDriver({ host, chatChannel: chat, backend, recordTurnAnchor: (id) => anchors.push(id) });
+		const driver = new ChatDriver({
+			host,
+			sessionId,
+			chatChannel: chat,
+			backend,
+			recordTurnAnchor: (id) => anchors.push(id),
+		});
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("initial", "first", new Date().toISOString());
 		host.dispatchServerAction(chat, started);
@@ -1032,7 +1040,8 @@ describe("chat driver — prompt settlement", () => {
 	});
 
 	it("uses a rejected prompt even if Pi already emitted agent_settled", async (t) => {
-		const chat = chatUri(randomUUID());
+		const sessionId = randomUUID();
+		const chat = chatUri(sessionId);
 		const host = new AhpHost();
 		host.store.create(chat, initialChatState(chat, "Test chat"));
 		let notify!: (event: AgentSessionEvent) => void;
@@ -1046,7 +1055,7 @@ describe("chat driver — prompt settlement", () => {
 				throw new Error("prompt failed after settlement");
 			},
 		});
-		const driver = new ChatDriver({ host, chatChannel: chat, backend });
+		const driver = new ChatDriver({ host, sessionId, chatChannel: chat, backend });
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("settled-rejection", "hello", new Date().toISOString());
 		host.dispatchServerAction(chat, started);
@@ -1059,7 +1068,8 @@ describe("chat driver — prompt settlement", () => {
 	});
 
 	it("keeps streamed state active until prompt() resolves", async (t) => {
-		const chat = chatUri(randomUUID());
+		const sessionId = randomUUID();
+		const chat = chatUri(sessionId);
 		const host = new AhpHost();
 		host.store.create(chat, initialChatState(chat, "Test chat"));
 		let notify!: (event: AgentSessionEvent) => void;
@@ -1077,7 +1087,7 @@ describe("chat driver — prompt settlement", () => {
 			},
 			abort: async () => release?.(),
 		});
-		const driver = new ChatDriver({ host, chatChannel: chat, backend });
+		const driver = new ChatDriver({ host, sessionId, chatChannel: chat, backend });
 		t.after(() => driver.dispose());
 		const started = userTurnStarted("pending-promise", "hello", new Date().toISOString());
 		host.dispatchServerAction(chat, started);

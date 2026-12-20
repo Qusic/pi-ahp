@@ -619,6 +619,7 @@ export class SessionRegistry {
 			}
 			const driver = new ChatDriver({
 				host: this.#host,
+				sessionId: session.sessionId,
 				chatChannel: session.chatChannel,
 				backend,
 				workingDirectory: session.workingDirectory,

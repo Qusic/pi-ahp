@@ -32,6 +32,7 @@ import { assertValid } from "./support/schema.ts";
 
 const CHAT_URI = "ahp-chat:/c1";
 const TURN = "turn-1";
+const SESSION = "session-1";
 
 /**
  * pi's event types are fully specified (a real `AssistantMessage` carries
@@ -153,7 +154,7 @@ function reduce(actions: readonly StateAction[]): ChatState {
 
 /** Runs a turn end-to-end and returns both the actions and the reduced state. */
 function runTurn(events: AgentSessionEvent[], text = "Hello"): { actions: StateAction[]; state: ChatState } {
-	const mapper = new TurnMapper(TURN, 0);
+	const mapper = new TurnMapper(TURN, 0, { sessionId: SESSION });
 	const actions: StateAction[] = [userTurnStarted(TURN, text, "1970-01-01T00:00:00.000Z")];
 	for (const event of events) {
 		actions.push(...mapper.handle(event));
@@ -287,7 +288,7 @@ describe("event mapper — turn boundary", () => {
 	});
 
 	it("waits for prompt() to settle before closing the turn", () => {
-		const mapper = new TurnMapper(TURN, 0);
+		const mapper = new TurnMapper(TURN, 0, { sessionId: SESSION });
 		const beforeSettle = [pi.agentStart(), pi.assistantStart(), pi.text(0, "hi"), pi.agentEnd()].flatMap((event) =>
 			mapper.handle(event),
 		);
@@ -335,7 +336,7 @@ describe("event mapper — turn boundary", () => {
 	});
 
 	it("ignores events after the turn has closed", () => {
-		const mapper = new TurnMapper(TURN, 0);
+		const mapper = new TurnMapper(TURN, 0, { sessionId: SESSION });
 		mapper.handle(pi.settled());
 		mapper.finish();
 
@@ -449,7 +450,7 @@ describe("event mapper — reasoning runs", () => {
 		end: "complete" | "cancelled" | "error" = "complete",
 	): ChatState {
 		clock.setTime(0);
-		const mapper = new TurnMapper(TURN, 0);
+		const mapper = new TurnMapper(TURN, 0, { sessionId: SESSION });
 		const actions: StateAction[] = [userTurnStarted(TURN, "Hello", "1970-01-01T00:00:00.000Z")];
 		for (const step of steps) {
 			if (typeof step === "number") clock.tick(step);
@@ -675,8 +676,39 @@ describe("event mapper — tool calls", () => {
 		assertValid("actions", "StateAction", must(actions.find((a) => a.type === ActionType.ChatToolCallComplete)));
 	});
 
+	it("reports a shell call as the terminal its command ran in", () => {
+		for (const toolName of ["bash", "powershell"]) {
+			const { actions, state } = runTurn([
+				pi.agentStart(),
+				pi.assistantStart(),
+				pi.toolStart(0, "call_a|fc_b", toolName),
+				pi.toolEnd(0, "call_a|fc_b", toolName, { command: "ls" }),
+				pi.assistantEnd(undefined, "toolUse"),
+				pi.execEnd("call_a|fc_b", toolName, "file-a"),
+				pi.settled(),
+			]);
+
+			const part = must(state.turns[0]).responseParts.find((p) => p.kind === ResponsePartKind.ToolCall);
+			assert.deepEqual(
+				(part as { toolCall: { content?: unknown } }).toolCall.content,
+				[
+					{ type: "text", text: "file-a" },
+					{
+						type: "terminal",
+						resource: "ahp-terminal:/session-1/call_a%7Cfc_b",
+						title: toolName,
+						isPty: false,
+						result: { exitCode: 0, preview: "file-a" },
+					},
+				],
+				toolName,
+			);
+			assertValid("actions", "StateAction", must(actions.find((a) => a.type === ActionType.ChatToolCallComplete)));
+		}
+	});
+
 	it("ignores tool events for a call it never saw", () => {
-		const mapper = new TurnMapper(TURN, 0);
+		const mapper = new TurnMapper(TURN, 0, { sessionId: SESSION });
 		const actions = mapper.handle(pi.execEnd("unknown", "bash", "x"));
 
 		// No tool-call action: there is nothing to complete. The activity

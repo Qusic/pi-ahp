@@ -11,6 +11,7 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { piImages } from "./image-mime.ts";
 import { modelSelectionId } from "./models.ts";
+import { isShellTool, shellTerminal } from "./shell-tools.ts";
 
 /** Token counts pi reports for one assistant message. */
 export interface PiUsage {
@@ -138,16 +139,23 @@ export function toolResultContent(result: unknown): ToolResultContent[] | undefi
 	return content.length > 0 ? content : undefined;
 }
 
-/**
- * The result of a call pi finished.
- *
- * `finished` is how the call reads once done, so the completed line names the
- * same subject the running one did rather than dropping back to the tool.
- */
-export function toolCallResult(finished: string, result: unknown, isError: boolean): ToolCallResult {
+/** A tool call pi made: which one, and how it reads once finished. */
+export interface PiToolCall {
+	readonly sessionId: string;
+	readonly toolCallId: string;
+	readonly toolName: string;
+	/** How the call reads once done, so the completed line names the same subject the running one did. */
+	readonly finished: string;
+}
+
+/** The result of a call pi finished. */
+export function toolCallResult(call: PiToolCall, result: unknown, isError: boolean): ToolCallResult {
 	const text = editPatch(result) ?? reportedText(result);
-	const content = resultContent(text, result);
-	const pastTenseMessage = isError ? `${finished} failed` : finished;
+	const content = [
+		...resultContent(text, result),
+		...(isShellTool(call.toolName) ? [shellTerminal(call, text ?? "", isError)] : []),
+	];
+	const pastTenseMessage = isError ? `${call.finished} failed` : call.finished;
 	return {
 		success: !isError,
 		pastTenseMessage,
