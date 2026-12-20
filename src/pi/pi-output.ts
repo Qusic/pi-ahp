@@ -128,14 +128,14 @@ function reportedImages(result: unknown): ToolResultContent[] {
 	}));
 }
 
-function resultContent(text: string | undefined, result: unknown): ToolResultContent[] | undefined {
-	const content = [...(text === undefined ? [] : textContent(text)), ...reportedImages(result)];
-	return content.length > 0 ? content : undefined;
+function resultContent(text: string | undefined, result: unknown): ToolResultContent[] {
+	return [...(text === undefined ? [] : textContent(text)), ...reportedImages(result)];
 }
 
 /** Maps pi's tool result content blocks onto the protocol's text and image blocks. */
 export function toolResultContent(result: unknown): ToolResultContent[] | undefined {
-	return resultContent(reportedText(result), result);
+	const content = resultContent(reportedText(result), result);
+	return content.length > 0 ? content : undefined;
 }
 
 /**
@@ -151,7 +151,7 @@ export function toolCallResult(finished: string, result: unknown, isError: boole
 	return {
 		success: !isError,
 		pastTenseMessage,
-		...(content === undefined ? {} : { content }),
+		...(content.length === 0 ? {} : { content }),
 		// A failed tool has already said why — an ENOENT naming the path it could
 		// not open, a non-zero exit with its stderr. That text is what belongs in
 		// `error.message`, which is where a client looks; restating the call there
