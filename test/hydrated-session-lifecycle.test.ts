@@ -171,12 +171,29 @@ describe("disposing a hydrated session", () => {
 });
 
 describe("resuming a hydrated session", () => {
-	it("starts an agent on the first turn and prompts it", async () => {
+	it("starts an agent for a draft, not for reading or archiving, and prompts it on the first turn", async () => {
 		const fixture = await startHydratedSessionFixture();
 		try {
 			const chat = chatUri(fixture.sessionId);
 			await fixture.client.subscribe(chat);
-			assert.deepEqual(fixture.backend.prompts, [], "browsing history must not start an agent");
+			fixture.client.dispatch(chat, { type: ActionType.ChatIsReadChanged, isRead: true });
+			fixture.client.dispatch(chat, { type: ActionType.ChatIsArchivedChanged, isArchived: true });
+			fixture.client.dispatch(chat, { type: ActionType.ChatIsArchivedChanged, isArchived: false });
+			await fixture.client.ping();
+			assert.equal(fixture.backendStarts(), 0, "browsing, reading or archiving history must not start an agent");
+
+			// Writing a message starts it before the message is sent, and only once.
+			const draft = (text: string) =>
+				fixture.client.dispatch(chat, {
+					type: ActionType.ChatDraftChanged,
+					draft: { text, origin: { kind: MessageKind.User } },
+				});
+			draft("cont");
+			await eventually("a draft to start the agent", () => fixture.backendStarts() === 1);
+			draft("continue");
+			await fixture.client.ping();
+			assert.equal(fixture.backendStarts(), 1, "a running agent must not be started again");
+			assert.deepEqual(fixture.backend.prompts, []);
 
 			fixture.client.dispatch(chat, {
 				type: ActionType.ChatTurnStarted,
@@ -187,6 +204,7 @@ describe("resuming a hydrated session", () => {
 
 			await eventually("the resumed prompt to reach the backend", () => fixture.backend.prompts.length === 1);
 			assert.deepEqual(fixture.backend.prompts, ["continue please"]);
+			assert.equal(fixture.backendStarts(), 1);
 			await eventually(
 				"the resumed turn to settle",
 				() => (fixture.host.store.get(chat) as ChatState).activeTurn === undefined,

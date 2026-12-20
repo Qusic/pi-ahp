@@ -98,6 +98,13 @@ export interface PiBackend {
 	truncate?(entryId: string): Promise<boolean>;
 }
 
+/** What {@link ChatDriver.handleClientAction} acts on. */
+const DRIVEN_ACTIONS: ReadonlySet<ActionType> = new Set([
+	ActionType.ChatTurnStarted,
+	ActionType.ChatTurnCancelled,
+	ActionType.ChatPendingMessageSet,
+]);
+
 export interface ChatDriverOptions {
 	readonly host: AhpHost;
 	readonly sessionId: string;
@@ -266,23 +273,23 @@ export class ChatDriver {
 
 	// ── Client actions ──────────────────────────────────────────────────────
 
-	/**
-	 * Reacts to a client action already applied to state.
-	 *
-	 * Returns `true` when the action belonged to this chat, so the caller can
-	 * tell handled actions from ones meant for another channel.
-	 */
-	handleClientAction(channel: URI, action: StateAction): boolean {
+	/** Whether a driver acts on this client action; it ignores any other. */
+	static actsOn(action: StateAction): boolean {
+		return DRIVEN_ACTIONS.has(action.type);
+	}
+
+	/** Reacts to a client action already applied to state; see {@link ChatDriver.actsOn}. */
+	handleClientAction(channel: URI, action: StateAction): void {
 		if (channel !== this.#chatChannel) {
-			return false;
+			return;
 		}
 		switch (action.type) {
 			case ActionType.ChatTurnStarted:
 				this.#startTurn(action.turnId, action.message);
-				return true;
+				return;
 			case ActionType.ChatTurnCancelled:
 				this.#cancelTurn(action.turnId);
-				return true;
+				return;
 			case ActionType.ChatPendingMessageSet:
 				// Steering goes to the model run pi is working on, once. Anything else
 				// waits in protocol state and starts at once if the chat is idle,
@@ -299,9 +306,7 @@ export class ChatDriver {
 				} else {
 					this.#startNextPendingMessage();
 				}
-				return true;
-			default:
-				return true;
+				return;
 		}
 	}
 

@@ -590,7 +590,9 @@ export class SessionRegistry {
 
 	// ── Backend attachment ──────────────────────────────────────────────────
 
+	/** Starts the session's agent unless it has one; resolves once it has. */
 	async #attachBackend(session: LiveSession): Promise<void> {
+		if (session.driver) return;
 		// Concurrent actions during startup must wait on one attempt, not race
 		// to build a second agent over the same session file.
 		if (session.attaching) {
@@ -790,9 +792,10 @@ export class SessionRegistry {
 	/**
 	 * Routes a client action to whatever owns it.
 	 *
-	 * Chat actions go to the chat's driver, starting the agent first if this
-	 * session has only ever been read from disk. Session actions are handled
-	 * here — they carry no turn and need no agent.
+	 * Session actions are handled here. Chat actions the driver acts on go to
+	 * it, starting the agent of a session only ever read from disk, and a draft
+	 * starts the agent ahead of them. The chat's other actions, such as marking
+	 * it read, need no agent.
 	 */
 	async #routeClientAction(channel: URI, action: StateAction): Promise<void> {
 		const owningSession = this.#sessions.get(channel);
@@ -803,11 +806,16 @@ export class SessionRegistry {
 
 		const session = this.#byChat.get(channel);
 		if (!session) return;
-		// Truncation already navigated pi before its client action was committed.
-		if (action.type === ActionType.ChatTruncated) return;
-		if (!session.driver) {
-			await this.#attachBackend(session);
+		// Someone is writing a message: start the agent now, so it is ready when
+		// the message is sent and its commands are offered while they type.
+		if (action.type === ActionType.ChatDraftChanged) {
+			void this.#attachBackend(session);
+			return;
 		}
+		if (!ChatDriver.actsOn(action)) return;
+		// A running agent gets the action at once: the next action is validated
+		// against what this one did, such as steering the agent has already taken.
+		if (!session.driver) await this.#attachBackend(session);
 		// An action accepted before disposal may have been waiting for lazy
 		// backend startup. A deleted session has nothing left for it to change.
 		const disposal = this.#disposals.get(session.sessionId);
@@ -916,7 +924,7 @@ export class SessionRegistry {
 			throw new Error(`No current session entry matches turn ${turnId ?? "(all)"}`);
 		}
 		if (turnId !== undefined) loadTruncationTarget(this.#host, channel, session, turnId);
-		if (!session.driver) await this.#attachBackend(session);
+		await this.#attachBackend(session);
 		if (!session.driver) throw new Error("The agent backend is unavailable");
 		if ((this.#host.store.get(channel) as ChatState | undefined)?.activeTurn) {
 			throw new Error("Cannot truncate while a turn is active");

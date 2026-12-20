@@ -54,6 +54,8 @@ export interface HydratedSessionFixture {
 	readonly metadata: MetadataStore;
 	readonly deletedFiles: string[];
 	readonly backend: RecordingBackend;
+	/** How many times the registry started an agent. */
+	backendStarts(): number;
 	connectAsVSCode(): Promise<AhpClient>;
 	close(): Promise<void>;
 }
@@ -80,11 +82,15 @@ export async function startHydratedSessionFixture(
 	const catalogue = new PiSessionCatalogue(root, metadata);
 	const deletedFiles: string[] = [];
 	const backend = new RecordingBackend();
+	let backendStarts = 0;
 	const sessions = new SessionRegistry({
 		host,
 		metadata,
 		defaultWorkingDirectory: workspace,
-		createBackend: () => backend,
+		createBackend: () => {
+			backendStarts += 1;
+			return backend;
+		},
 		createSessionManager: persistentSessionManagerFactory(root),
 		deleteFile: async (path) => {
 			deletedFiles.push(path);
@@ -136,6 +142,7 @@ export async function startHydratedSessionFixture(
 		metadata,
 		deletedFiles,
 		backend,
+		backendStarts: () => backendStarts,
 		async connectAsVSCode() {
 			const other = new AhpClient(await WebSocketTransport.connect(`ws://127.0.0.1:${server.port}`));
 			other.connect();
