@@ -38,8 +38,9 @@ describe("activity descriptions", () => {
 		assert.equal(describeToolCall("edit", { path: "C:/Users/me/ws/a.ts" }, "c:\\Users\\me\\ws"), "Editing a.ts");
 	});
 
-	it("shows the command a bash call runs", () => {
+	it("shows the command a shell call runs", () => {
 		assert.equal(describeToolCall("bash", { command: "npm test" }), "Running npm test");
+		assert.equal(describeToolCall("powershell", { command: "Get-ChildItem" }), "Running Get-ChildItem");
 	});
 
 	it("shortens the middle, keeping both informative ends", () => {
@@ -196,6 +197,7 @@ describe("activity over a turn", () => {
 
 		it("shows the one argument a call is about", () => {
 			assert.equal(inputOf("bash", { command: "ls -la", timeout: 5 }), "ls -la");
+			assert.equal(inputOf("powershell", { command: "Get-ChildItem", timeout: 5 }), "Get-ChildItem");
 			assert.equal(inputOf("read", { path: "a.ts", offset: 1, limit: 50 }), "a.ts");
 		});
 

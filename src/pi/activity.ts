@@ -11,6 +11,7 @@
  */
 
 import { relativePathWithin } from "../core/paths.ts";
+import { isShellTool } from "./shell-tools.ts";
 
 /** Longest a rendered command or path may be before it is shortened. */
 const MAX_LENGTH = 60;
@@ -50,6 +51,10 @@ export function describeToolCall(toolName: string, args: unknown, workingDirecto
 	const input = (args ?? {}) as Record<string, unknown>;
 	const path = displayPath(input.path, workingDirectory);
 
+	if (isShellTool(toolName)) {
+		const command = typeof input.command === "string" ? shorten(input.command) : undefined;
+		return command ? `Running ${command}` : "Running a command";
+	}
 	switch (toolName) {
 		case "read":
 			return path ? `Reading ${path}` : "Reading a file";
@@ -57,10 +62,6 @@ export function describeToolCall(toolName: string, args: unknown, workingDirecto
 			return path ? `Writing ${path}` : "Writing a file";
 		case "edit":
 			return path ? `Editing ${path}` : "Editing a file";
-		case "bash": {
-			const command = typeof input.command === "string" ? shorten(input.command) : undefined;
-			return command ? `Running ${command}` : "Running a command";
-		}
 		case "ls":
 			return path ? `Listing ${path}` : "Listing files";
 		case "find": {
@@ -88,9 +89,10 @@ export function describeToolCall(toolName: string, args: unknown, workingDirecto
  */
 function toolInputFor(toolName: string, args: unknown): string | undefined {
 	const input = (args ?? {}) as Record<string, unknown>;
+	if (isShellTool(toolName)) {
+		return stringArg(input.command) ?? fullArguments(args);
+	}
 	switch (toolName) {
-		case "bash":
-			return stringArg(input.command) ?? fullArguments(args);
 		case "grep":
 		case "find":
 			return searchInput(input) ?? fullArguments(args);
