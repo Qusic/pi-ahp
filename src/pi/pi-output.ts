@@ -48,8 +48,7 @@ export function usageOf(message: {
 
 /** How a turn ended, or how it stands so far. */
 export type TurnResult =
-	| { readonly outcome: "complete" | "cancelled" }
-	| { readonly outcome: "error"; readonly message: string | undefined };
+	{ readonly outcome: "complete" | "cancelled" } | { readonly outcome: "error"; readonly message: string | undefined };
 
 /**
  * How one of pi's assistant messages leaves its turn, or undefined while it is
