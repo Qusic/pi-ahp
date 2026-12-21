@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { it } from "node:test";
 import { createBashTool } from "@earendil-works/pi-coding-agent";
-import { shellTerminal } from "../src/pi/shell-tools.ts";
-
-const BASH_CALL = { sessionId: "s", toolCallId: "call-1", toolName: "bash" };
+import { shellOutcome } from "../src/pi/shell-tools.ts";
 
 /** What pi's own bash tool reports for a command: its text, and whether it is an error. */
 async function runBash(
@@ -24,18 +22,14 @@ async function runBash(
 
 it("reads the output and exit code from what pi's bash tool reports", async () => {
 	const cases = [
-		{ name: "succeeded", command: "printf 'a\\nb\\n'", result: { exitCode: 0, preview: "a\nb\n" } },
-		{ name: "printed nothing", command: "true", result: { exitCode: 0, preview: "" } },
-		{ name: "exited non-zero", command: "printf x; exit 3", result: { exitCode: 3, preview: "x" } },
-		{ name: "exited non-zero printing nothing", command: "exit 4", result: { exitCode: 4, preview: "" } },
+		{ name: "succeeded", command: "printf 'a\\nb\\n'", outcome: { output: "a\nb\n", exitCode: 0 } },
+		{ name: "printed nothing", command: "true", outcome: { output: "", exitCode: 0 } },
+		{ name: "exited non-zero", command: "printf x; exit 3", outcome: { output: "x", exitCode: 3 } },
+		{ name: "exited non-zero printing nothing", command: "exit 4", outcome: { output: "", exitCode: 4 } },
 	];
-	for (const { name, command, result } of cases) {
+	for (const { name, command, outcome } of cases) {
 		const { text, isError } = await runBash(command);
-		assert.deepEqual(
-			shellTerminal(BASH_CALL, text, isError),
-			{ type: "terminal", resource: "ahp-terminal:/s/call-1", title: "bash", isPty: false, result },
-			name,
-		);
+		assert.deepEqual(shellOutcome(text, isError), outcome, name);
 	}
 });
 
@@ -45,5 +39,5 @@ it("gives no exit code for a command that never exited, and keeps what pi report
 	const { text, isError } = await runBash("printf partial; sleep 5", controller.signal, (update) => {
 		if (update.content.length > 0) controller.abort();
 	});
-	assert.deepEqual(shellTerminal(BASH_CALL, text, isError).result, { preview: text });
+	assert.deepEqual(shellOutcome(text, isError), { output: text });
 });

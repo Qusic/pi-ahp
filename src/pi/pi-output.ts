@@ -11,7 +11,7 @@ import {
 } from "@microsoft/agent-host-protocol";
 import { piImages } from "./image-mime.ts";
 import { modelSelectionId } from "./models.ts";
-import { isShellTool, shellTerminal } from "./shell-tools.ts";
+import { isShellTool, shellOutcome, shellTerminal } from "./shell-tools.ts";
 
 /** Token counts pi reports for one assistant message. */
 export interface PiUsage {
@@ -152,7 +152,7 @@ export function toolCallResult(call: PiToolCall, result: unknown, isError: boole
 	const text = editPatch(result) ?? reportedText(result);
 	const content = [
 		...resultContent(text, result),
-		...(isShellTool(call.toolName) ? [shellTerminal(call, text ?? "", isError)] : []),
+		...(isShellTool(call.toolName) ? [shellTerminal(call, shellOutcome(text ?? "", isError))] : []),
 	];
 	const pastTenseMessage = isError ? `${call.finished} failed` : call.finished;
 	return {
