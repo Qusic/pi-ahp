@@ -116,6 +116,8 @@ const pi = {
 				toolCall: { id, name, arguments: args },
 			},
 		}),
+	execStart: (toolCallId: string, toolName: string, args: unknown) =>
+		event({ type: "tool_execution_start", toolCallId, toolName, args }),
 	execUpdate: (toolCallId: string, toolName: string, text: string) =>
 		event({
 			type: "tool_execution_update",
@@ -586,9 +588,9 @@ describe("event mapper — tool calls", () => {
 		const { state } = runTurn([
 			pi.agentStart(),
 			pi.assistantStart(),
-			pi.toolStart(0, "tc-1", "bash"),
-			pi.toolEnd(0, "tc-1", "bash", { command: "long-command" }),
-			pi.execUpdate("tc-1", "bash", "partial output"),
+			pi.toolStart(0, "tc-1", "long_task"),
+			pi.toolEnd(0, "tc-1", "long_task", {}),
+			pi.execUpdate("tc-1", "long_task", "partial output"),
 		]);
 
 		const part = must(state.activeTurn).responseParts.find((candidate) => candidate.kind === ResponsePartKind.ToolCall);
@@ -676,34 +678,55 @@ describe("event mapper — tool calls", () => {
 		assertValid("actions", "StateAction", must(actions.find((a) => a.type === ActionType.ChatToolCallComplete)));
 	});
 
-	it("reports a shell call as the terminal its command ran in", () => {
+	it("points a shell call to its live terminal, and reports the terminal's outcome when it ends", () => {
 		for (const toolName of ["bash", "powershell"]) {
-			const { actions, state } = runTurn([
+			const { actions } = runTurn([
 				pi.agentStart(),
 				pi.assistantStart(),
 				pi.toolStart(0, "call_a|fc_b", toolName),
 				pi.toolEnd(0, "call_a|fc_b", toolName, { command: "ls" }),
 				pi.assistantEnd(undefined, "toolUse"),
+				pi.execStart("call_a|fc_b", toolName, { command: "ls" }),
+				pi.execUpdate("call_a|fc_b", toolName, "file-a"),
 				pi.execEnd("call_a|fc_b", toolName, "file-a"),
 				pi.settled(),
 			]);
 
-			const part = must(state.turns[0]).responseParts.find((p) => p.kind === ResponsePartKind.ToolCall);
+			const terminal = {
+				type: "terminal",
+				resource: "ahp-terminal:/session-1/call_a%7Cfc_b",
+				title: toolName,
+				isPty: false,
+			};
+			const content = actions.filter(
+				(a) => a.type === ActionType.ChatToolCallContentChanged || a.type === ActionType.ChatToolCallComplete,
+			);
 			assert.deepEqual(
-				(part as { toolCall: { content?: unknown } }).toolCall.content,
+				content,
 				[
-					{ type: "text", text: "file-a" },
 					{
-						type: "terminal",
-						resource: "ahp-terminal:/session-1/call_a%7Cfc_b",
-						title: toolName,
-						isPty: false,
-						result: { exitCode: 0, preview: "file-a" },
+						type: ActionType.ChatToolCallContentChanged,
+						turnId: TURN,
+						toolCallId: "call_a|fc_b",
+						content: [terminal],
+					},
+					{
+						type: ActionType.ChatToolCallComplete,
+						turnId: TURN,
+						toolCallId: "call_a|fc_b",
+						result: {
+							success: true,
+							pastTenseMessage: "Ran ls",
+							content: [
+								{ type: "text", text: "file-a" },
+								{ ...terminal, result: { exitCode: 0, preview: "file-a" } },
+							],
+						},
 					},
 				],
 				toolName,
 			);
-			assertValid("actions", "StateAction", must(actions.find((a) => a.type === ActionType.ChatToolCallComplete)));
+			for (const action of content) assertValid("actions", "StateAction", action);
 		}
 	});
 

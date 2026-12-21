@@ -1039,6 +1039,98 @@ describe("chat driver — prompt settlement", () => {
 		assert.deepEqual(anchors, ["initial", "initial#1"]);
 	});
 
+	/**
+	 * A driver whose pi runs `ls` in bash, emitting `events` once the command
+	 * has started and settling its prompt once `running` does; and the actions
+	 * committed to the command's terminal and call.
+	 */
+	function shellDriver(t: TestContext, events: readonly Record<string, unknown>[], running = Promise.resolve()) {
+		const sessionId = randomUUID();
+		const chat = chatUri(sessionId);
+		const terminal = `ahp-terminal:/${sessionId}/call-1`;
+		const host = new AhpHost();
+		host.store.create(chat, initialChatState(chat, "Test chat"));
+		const committed: string[] = [];
+		host.onActionCommitted((channel, action) => {
+			if (channel === terminal || action.type.startsWith("chat/toolCall")) committed.push(action.type);
+		});
+		let notify!: (event: AgentSessionEvent) => void;
+		const backend = stubBackend({
+			subscribe: (listener) => {
+				notify = listener;
+				return () => undefined;
+			},
+			prompt: async () => {
+				const call = { id: "call-1", name: "bash", arguments: { command: "ls" } };
+				for (const event of [
+					{ type: "agent_start" },
+					{ type: "message_start", message: { role: "assistant" } },
+					{
+						type: "message_update",
+						assistantMessageEvent: {
+							type: "toolcall_start",
+							contentIndex: 0,
+							partial: { content: [{ type: "toolCall", id: call.id, name: call.name }] },
+						},
+					},
+					{ type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: call } },
+					{ type: "message_end", message: { role: "assistant", stopReason: "toolUse" } },
+					{ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: call.arguments },
+					...events,
+				])
+					notify(event as AgentSessionEvent);
+				await running;
+			},
+		});
+		const driver = new ChatDriver({ host, sessionId, chatChannel: chat, backend });
+		t.after(() => driver.dispose());
+		const started = userTurnStarted("shell", "list", new Date().toISOString());
+		host.dispatchServerAction(chat, started);
+		driver.handleClientAction(chat, started);
+		return { host, chat, terminal, driver, committed };
+	}
+
+	it("exits a shell command's terminal before its call completes, and drops it with the turn", async (t) => {
+		const result = { content: [{ type: "text", text: "a" }] };
+		const { host, chat, terminal, committed } = shellDriver(t, [
+			{ type: "tool_execution_update", toolCallId: "call-1", toolName: "bash", partialResult: result },
+			{ type: "tool_execution_end", toolCallId: "call-1", toolName: "bash", result, isError: false },
+			{ type: "agent_settled" },
+		]);
+
+		await eventually("the turn to finish", () => (host.store.get(chat) as ChatState).turns.length === 1);
+		assert.deepEqual(committed, [
+			ActionType.ChatToolCallStart,
+			ActionType.ChatToolCallReady,
+			ActionType.ChatToolCallContentChanged,
+			ActionType.TerminalData,
+			ActionType.TerminalExited,
+			ActionType.ChatToolCallComplete,
+		]);
+		assert.equal(host.store.has(terminal), false);
+	});
+
+	it("exits a running shell command's terminal, and drops it, when the driver goes", async (t) => {
+		const partialResult = { content: [{ type: "text", text: "a" }] };
+		const { host, terminal, driver, committed } = shellDriver(
+			t,
+			[{ type: "tool_execution_update", toolCallId: "call-1", toolName: "bash", partialResult }],
+			// The command never finishes.
+			new Promise(() => undefined),
+		);
+		await eventually("the command to write", () => committed.includes(ActionType.TerminalData));
+
+		await driver.dispose();
+		assert.deepEqual(committed, [
+			ActionType.ChatToolCallStart,
+			ActionType.ChatToolCallReady,
+			ActionType.ChatToolCallContentChanged,
+			ActionType.TerminalData,
+			ActionType.TerminalExited,
+		]);
+		assert.equal(host.store.has(terminal), false);
+	});
+
 	it("uses a rejected prompt even if Pi already emitted agent_settled", async (t) => {
 		const sessionId = randomUUID();
 		const chat = chatUri(sessionId);

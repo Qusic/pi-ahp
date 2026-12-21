@@ -55,6 +55,7 @@ import {
 	turnResultOf,
 	usageOf,
 } from "./pi-output.ts";
+import { runsInTerminal, shellTerminal } from "./shell-tools.ts";
 import { userMessageFromPiContent } from "./user-message.ts";
 
 /** Reasoning under way, which AHP times from its first text until an answer or tool call begins. */
@@ -182,16 +183,9 @@ export class TurnMapper {
 			case "message_end":
 				return this.#onMessageEnd(event as PiMessageEnd);
 			case "tool_execution_start":
-				// The tool is about to run: say which one, and with what.
-				return this.#setActivity(
-					describeToolCall(
-						(event as { toolName: string }).toolName,
-						(event as { args?: unknown }).args,
-						this.#options.workingDirectory,
-					),
-				);
+				return this.#onToolStart(event);
 			case "tool_execution_update":
-				return this.#onToolUpdate(event as { toolCallId: string; partialResult?: unknown });
+				return this.#onToolUpdate(event);
 			case "tool_execution_end":
 				return [
 					...this.#onToolEnd(event as { toolCallId: string; result?: unknown; isError?: boolean }),
@@ -545,8 +539,28 @@ export class TurnMapper {
 		];
 	}
 
-	#onToolUpdate(event: { toolCallId: string; partialResult?: unknown }): StateAction[] {
-		if (!this.#turn.liveToolCalls.has(event.toolCallId)) {
+	/**
+	 * The tool is about to run: say which one, and with what. A call that runs
+	 * in a terminal points to it, and its output goes there.
+	 */
+	#onToolStart(event: Extract<AgentSessionEvent, { type: "tool_execution_start" }>): StateAction[] {
+		const activity = this.#setActivity(describeToolCall(event.toolName, event.args, this.#options.workingDirectory));
+		const call = this.#turn.liveToolCalls.get(event.toolCallId);
+		if (!call || !runsInTerminal(event)) return activity;
+		return [
+			{
+				type: ActionType.ChatToolCallContentChanged,
+				turnId: this.turnId,
+				toolCallId: call.toolCallId,
+				content: [shellTerminal(call)],
+			},
+			...activity,
+		];
+	}
+
+	#onToolUpdate(event: Extract<AgentSessionEvent, { type: "tool_execution_update" }>): StateAction[] {
+		const call = this.#turn.liveToolCalls.get(event.toolCallId);
+		if (!call || runsInTerminal(event)) {
 			return [];
 		}
 		const content = toolResultContent(event.partialResult);

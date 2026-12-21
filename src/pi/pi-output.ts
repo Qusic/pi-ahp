@@ -108,7 +108,7 @@ function editPatch(result: unknown): string | undefined {
 }
 
 /** The text a pi tool result reports: its text blocks, joined. */
-function reportedText(result: unknown): string | undefined {
+export function reportedText(result: unknown): string | undefined {
 	const blocks = (result as { content?: unknown[] } | undefined)?.content;
 	if (!Array.isArray(blocks)) {
 		return undefined;

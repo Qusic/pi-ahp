@@ -44,6 +44,7 @@ import type { PiResources } from "./customizations.ts";
 import { TurnMapper } from "./event-mapper.ts";
 import { messageInputForPi } from "./message-input.ts";
 import type { TurnResult } from "./pi-output.ts";
+import { ShellTerminals } from "./shell-terminals.ts";
 import type { ExtensionCommand } from "./slash-commands.ts";
 
 /**
@@ -136,6 +137,7 @@ export class ChatDriver {
 	readonly #host: AhpHost;
 	readonly #sessionId: string;
 	readonly #chatChannel: URI;
+	readonly #shellTerminals: ShellTerminals;
 	readonly #backend: PiBackend;
 	/** Used to render tool paths relative to the workspace in activity strings. */
 	readonly #workingDirectory: string | undefined;
@@ -171,6 +173,7 @@ export class ChatDriver {
 		this.#host = options.host;
 		this.#sessionId = options.sessionId;
 		this.#chatChannel = options.chatChannel;
+		this.#shellTerminals = new ShellTerminals(options.host, options.sessionId, options.chatChannel);
 		this.#backend = options.backend;
 		this.#workingDirectory = options.workingDirectory;
 		this.#recordTurnAnchor = options.recordTurnAnchor;
@@ -259,6 +262,7 @@ export class ChatDriver {
 	/** Unsubscribes and closes the backend. Best-effort: a failure to close is logged, not thrown. */
 	async dispose(): Promise<void> {
 		this.#unsubscribe();
+		this.#shellTerminals.close();
 		try {
 			await this.#backend.dispose?.();
 		} catch (error) {
@@ -436,6 +440,9 @@ export class ChatDriver {
 			return;
 		}
 
+		// A command's terminal exits before its call completes, so a client sees
+		// a finished command rather than one that carries on in the background.
+		this.#shellTerminals.handle(event);
 		for (const action of mapper.handle(event)) {
 			this.#host.dispatchServerAction(this.#chatChannel, action);
 			// A steering message splits one Pi run into multiple AHP turns. Its
@@ -490,6 +497,7 @@ export class ChatDriver {
 	#finishTurn(result?: TurnResult): void {
 		const run = this.#run;
 		if (!run) return;
+		this.#shellTerminals.close();
 		const actions = run.mapper.finish(result);
 		for (const action of actions) {
 			this.#host.dispatchServerAction(this.#chatChannel, action);
