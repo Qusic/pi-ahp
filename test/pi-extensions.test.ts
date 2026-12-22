@@ -153,6 +153,17 @@ it("serves MCP tools in a session and stops their servers with it", async (t) =>
 	await eventually("the MCP server to exit", () => !isRunning(pid));
 });
 
+it("retires the session's model runtime with it", async (t) => {
+	const { workspace } = usePiEnvironment(t);
+	const backend = await InProcessPiBackend.create({
+		cwd: workspace,
+		sessionManager: SessionManager.inMemory(workspace),
+	});
+	await backend.dispose();
+
+	assert.equal((await backend.session.modelRuntime.refresh()).aborted, true);
+});
+
 it("reports each switch of model or reasoning effort pi makes", async (t) => {
 	const { workspace } = usePiEnvironment(t);
 	const [model] = createFauxCore({ models: [{ id: "reasoning", reasoning: true }] }).models;

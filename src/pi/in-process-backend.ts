@@ -191,15 +191,17 @@ export class InProcessPiBackend implements PiBackend {
 	}
 
 	/**
-	 * pi's own teardown, in the order `AgentSessionRuntime.dispose()` runs it.
-	 * That runtime replaces one session at a time; this host serves many at
-	 * once, so it does not use one.
+	 * pi's own teardown, as `AgentSessionRuntime` runs it. That runtime replaces
+	 * one session at a time; this host serves many at once, so it does not use
+	 * one. Each session has a model runtime of its own, so it is retired as pi
+	 * retires a replaced session's: it starts nothing more, and its credential
+	 * writes finish.
 	 */
 	async dispose(): Promise<void> {
 		await this.#session.abort();
 		await this.#session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		this.#session.dispose();
-		await this.#session.modelRuntime.settleCredentialWrites();
+		await this.#session.modelRuntime.dispose();
 	}
 }
 
