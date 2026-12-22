@@ -94,7 +94,12 @@ export function chatUri(chatId: string): URI {
 /**
  * The terminal a tool call's shell output is reported under. It carries the
  * session, since a forked session repeats its parent's tool call ids.
+ *
+ * A tool call id is whatever the model's provider made it, and URI libraries
+ * differ in which characters they escape, so a client could subscribe with
+ * the URI spelled differently. The id is written in base64url: letters,
+ * digits, `-` and `_`, which no library escapes.
  */
 export function toolTerminalUri(sessionId: string, toolCallId: string): URI {
-	return `${TERMINAL_SCHEME}/${sessionId}/${encodeURIComponent(toolCallId)}`;
+	return `${TERMINAL_SCHEME}/${sessionId}/${Buffer.from(toolCallId).toString("base64url")}`;
 }

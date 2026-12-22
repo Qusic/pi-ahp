@@ -25,14 +25,16 @@ import {
 	SessionLifecycle,
 	type SessionState,
 	SUPPORTED_PROTOCOL_VERSIONS,
+	ToolResultContentType,
 	TurnState,
+	type URI,
 } from "@microsoft/agent-host-protocol";
 import type { AhpClient } from "@microsoft/agent-host-protocol/client";
 import { AhpClient as Client } from "@microsoft/agent-host-protocol/client";
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 import { initialChatState } from "../src/channels/chat.ts";
 import { installRootChannel } from "../src/channels/root.ts";
-import { chatUri, sessionUri } from "../src/core/channels.ts";
+import { chatUri, sessionUri, toolTerminalUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import { ChatDriver, type PiBackend } from "../src/pi/chat-driver.ts";
 import { MetadataStore } from "../src/pi/metadata-store.ts";
@@ -1041,18 +1043,27 @@ describe("chat driver — prompt settlement", () => {
 
 	/**
 	 * A driver whose pi runs `ls` in bash, emitting `events` once the command
-	 * has started and settling its prompt once `running` does; and the actions
-	 * committed to the command's terminal and call.
+	 * has started and settling its prompt once `running` does; the actions
+	 * committed to the command's terminal and call; and each terminal the call
+	 * pointed to, with whether it was there to subscribe to.
 	 */
 	function shellDriver(t: TestContext, events: readonly Record<string, unknown>[], running = Promise.resolve()) {
 		const sessionId = randomUUID();
-		const chat = chatUri(sessionId);
-		const terminal = `ahp-terminal:/${sessionId}/call-1`;
+		// The chat is named apart from its session, so neither stands in for the other.
+		const chat = chatUri(randomUUID());
+		const terminal = toolTerminalUri(sessionId, "call-1");
 		const host = new AhpHost();
 		host.store.create(chat, initialChatState(chat, "Test chat"));
 		const committed: string[] = [];
+		const pointedTo: Array<{ resource: URI; live: boolean }> = [];
 		host.onActionCommitted((channel, action) => {
 			if (channel === terminal || action.type.startsWith("chat/toolCall")) committed.push(action.type);
+			if (action.type !== ActionType.ChatToolCallContentChanged) return;
+			for (const block of action.content) {
+				if (block.type === ToolResultContentType.Terminal) {
+					pointedTo.push({ resource: block.resource, live: host.store.has(block.resource) });
+				}
+			}
 		});
 		let notify!: (event: AgentSessionEvent) => void;
 		const backend = stubBackend({
@@ -1087,12 +1098,12 @@ describe("chat driver — prompt settlement", () => {
 		const started = userTurnStarted("shell", "list", new Date().toISOString());
 		host.dispatchServerAction(chat, started);
 		driver.handleClientAction(chat, started);
-		return { host, chat, terminal, driver, committed };
+		return { host, chat, terminal, driver, committed, pointedTo };
 	}
 
 	it("exits a shell command's terminal before its call completes, and drops it with the turn", async (t) => {
 		const result = { content: [{ type: "text", text: "a" }] };
-		const { host, chat, terminal, committed } = shellDriver(t, [
+		const { host, chat, terminal, committed, pointedTo } = shellDriver(t, [
 			{ type: "tool_execution_update", toolCallId: "call-1", toolName: "bash", partialResult: result },
 			{ type: "tool_execution_end", toolCallId: "call-1", toolName: "bash", result, isError: false },
 			{ type: "agent_settled" },
@@ -1107,6 +1118,7 @@ describe("chat driver — prompt settlement", () => {
 			ActionType.TerminalExited,
 			ActionType.ChatToolCallComplete,
 		]);
+		assert.deepEqual(pointedTo, [{ resource: terminal, live: true }]);
 		assert.equal(host.store.has(terminal), false);
 	});
 

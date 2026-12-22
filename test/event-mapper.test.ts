@@ -23,6 +23,7 @@ import {
 	TurnState,
 } from "@microsoft/agent-host-protocol";
 import { initialChatState } from "../src/channels/chat.ts";
+import { toolTerminalUri } from "../src/core/channels.ts";
 import { TurnMapper } from "../src/pi/event-mapper.ts";
 import { COMPACTION_NOTICE, type PiUsage } from "../src/pi/pi-output.ts";
 import { userTurnStarted } from "./support/actions.ts";
@@ -694,7 +695,7 @@ describe("event mapper — tool calls", () => {
 
 			const terminal = {
 				type: "terminal",
-				resource: "ahp-terminal:/session-1/call_a%7Cfc_b",
+				resource: toolTerminalUri("session-1", "call_a|fc_b"),
 				title: toolName,
 				isPty: false,
 			};

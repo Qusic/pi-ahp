@@ -10,7 +10,7 @@ import {
 	type TerminalState,
 	type URI,
 } from "@microsoft/agent-host-protocol";
-import { chatUri, sessionUri } from "../src/core/channels.ts";
+import { chatUri, sessionUri, toolTerminalUri } from "../src/core/channels.ts";
 import { AhpHost } from "../src/core/host.ts";
 import { ShellTerminals } from "../src/pi/shell-terminals.ts";
 
@@ -41,7 +41,7 @@ function shellTerminals(): { terminals: ShellTerminals; host: AhpHost; committed
 
 it("runs a shell command in a terminal that follows its output and exits with its code", () => {
 	const { terminals, host, committed } = shellTerminals();
-	const terminal = "ahp-terminal:/s1/call-1";
+	const terminal = toolTerminalUri(SESSION, "call-1");
 	terminals.handle(start("call-1"));
 	assert.deepEqual(host.store.get(terminal), {
 		title: "bash",
@@ -98,6 +98,8 @@ it("shows what pi's bash tool reports, as it carries on and once it keeps only t
 
 it("keeps each command's terminal apart, and ends a running one when the turn closes", () => {
 	const { terminals, host, committed } = shellTerminals();
+	const first = toolTerminalUri(SESSION, "call-1");
+	const second = toolTerminalUri(SESSION, "call-2");
 	terminals.handle(start("call-1"));
 	terminals.handle(start("call-2"));
 	terminals.handle(update("call-2", "second"));
@@ -106,13 +108,13 @@ it("keeps each command's terminal apart, and ends a running one when the turn cl
 	terminals.close();
 
 	assert.deepEqual(committed, [
-		["ahp-terminal:/s1/call-2", { type: ActionType.TerminalData, data: "second" }],
-		["ahp-terminal:/s1/call-1", { type: ActionType.TerminalData, data: "first" }],
-		["ahp-terminal:/s1/call-1", { type: ActionType.TerminalExited, exitCode: 0 }],
-		["ahp-terminal:/s1/call-2", { type: ActionType.TerminalExited }],
+		[second, { type: ActionType.TerminalData, data: "second" }],
+		[first, { type: ActionType.TerminalData, data: "first" }],
+		[first, { type: ActionType.TerminalExited, exitCode: 0 }],
+		[second, { type: ActionType.TerminalExited }],
 	]);
-	assert.equal(host.store.has("ahp-terminal:/s1/call-1"), false);
-	assert.equal(host.store.has("ahp-terminal:/s1/call-2"), false);
+	assert.equal(host.store.has(first), false);
+	assert.equal(host.store.has(second), false);
 });
 
 it("gives no terminal to other tools or to a codemode script's command", () => {
@@ -124,6 +126,6 @@ it("gives no terminal to other tools or to a codemode script's command", () => {
 	terminals.close();
 
 	assert.deepEqual(committed, []);
-	assert.equal(host.store.has("ahp-terminal:/s1/call-1"), false);
-	assert.equal(host.store.has(`ahp-terminal:/s1/${encodeURIComponent("call-2/1")}`), false);
+	assert.equal(host.store.has(toolTerminalUri(SESSION, "call-1")), false);
+	assert.equal(host.store.has(toolTerminalUri(SESSION, "call-2/1")), false);
 });
