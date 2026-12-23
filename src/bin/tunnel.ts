@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { startHost, VERSION } from "../host/serve.ts";
 import { DevTunnelCli, TunnelError } from "../tunnel/devtunnel.ts";
 import { nameLabel, TUNNEL_PORT } from "../tunnel/discovery.ts";
+import { TunnelRelay } from "../tunnel/relay.ts";
 
 function log(message: string): void {
 	process.stderr.write(`${message}\n`);
@@ -38,6 +39,10 @@ async function main(): Promise<void> {
 				"Does not read or modify pi-ahp's direct-listener settings. The",
 				`discovery port is fixed at ${TUNNEL_PORT}; remote access is controlled`,
 				"by Microsoft Dev Tunnels rather than an additional URL token.",
+				"",
+				"If `devtunnel host` stops, pi-ahp keeps its sessions and restarts it,",
+				"waiting longer between attempts while they fail. It stops trying only",
+				"when devtunnel is logged out.",
 			].join("\n"),
 		);
 		return;
@@ -56,7 +61,8 @@ async function main(): Promise<void> {
 	if (requested && !name) {
 		log(`ignoring --name ${requested}: nothing left after removing characters a label cannot hold`);
 	}
-	const tunnelId = await devtunnel.prepare(name, log);
+	const prepare = () => devtunnel.prepare(name, log);
+	const tunnelId = await prepare();
 
 	// The host must be up before the tunnel forwards to it, or the first client
 	// through the relay hits a closed port.
@@ -69,35 +75,35 @@ async function main(): Promise<void> {
 	log(`listening on 127.0.0.1:${server.port}, working directory: ${workingDirectory}`);
 	log("remote access control: Microsoft Dev Tunnels; local listener: no URL token");
 
-	const host = spawn("devtunnel", ["host", tunnelId], { stdio: "inherit" });
-	let stopping = false;
-	let hostFinished = false;
+	const relay = new TunnelRelay({
+		prepare,
+		spawnHost: (id) => spawn("devtunnel", ["host", id], { stdio: "inherit" }),
+		log,
+	});
+	relay.start(tunnelId);
 
-	// Shutting down goes through the child, not alongside it. Killing the child
-	// and exiting in the same tick raced: `devtunnel host` outlives us, keeps the
-	// relay connection, and the tunnel looks hosted by a process that is gone.
-	const finish = (code: number, failure?: string): void => {
-		if (hostFinished) return;
-		hostFinished = true;
-		if (!stopping && failure) log(failure);
-		void server.close().then(() => process.exit(stopping ? 0 : code));
+	const shutdown = async (code: number): Promise<never> => {
+		await server.close();
+		process.exit(code);
 	};
-	host.on("exit", (code) => finish(code ?? 1, `devtunnel host exited (${code}); shutting down`));
-	host.on("error", (error) => finish(1, `devtunnel host failed: ${error.message}`));
-
+	// Shutting down goes through `devtunnel host`, not alongside it. Exiting
+	// while it still ran raced: it outlived us, kept the relay connection, and
+	// the tunnel looked hosted by a process that was gone.
+	let stopping = false;
 	const stop = (): void => {
 		if (stopping) {
 			// A second Ctrl-C means the wait itself is the problem.
 			process.exit(1);
 		}
 		stopping = true;
-		host.kill();
-		// A child that will not take SIGTERM should not wedge the terminal;
-		// an orphaned relay is the lesser failure.
-		setTimeout(() => host.kill("SIGKILL"), 5000).unref();
+		void relay.stop().then(() => shutdown(0));
 	};
 	process.on("SIGINT", stop);
 	process.on("SIGTERM", stop);
+	void relay.gaveUp.then((reason) => {
+		log(reason);
+		return shutdown(1);
+	});
 	log("");
 	log("Connect from a Dev Tunnel-capable AHP client signed in to the same account.");
 }

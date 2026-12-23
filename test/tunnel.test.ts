@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { DevTunnelCli, type DevTunnelCommandResult, TunnelError } from "../src/tunnel/devtunnel.ts";
+import { DevTunnelCli, type DevTunnelCommandResult, NotLoggedInError, TunnelError } from "../src/tunnel/devtunnel.ts";
 import {
 	displayLabel,
 	IDENTITY_LABEL,
@@ -87,7 +87,10 @@ describe("devtunnel account and catalogue", () => {
 			["user", "show", "--json"],
 		]);
 		await withFakeDevtunnel([{ stdout: '{"status":"Not logged in"}' }], (cli) =>
-			assert.rejects(cli.requireLogin(), /not logged in/i),
+			assert.rejects(
+				cli.requireLogin(),
+				(error: unknown) => error instanceof NotLoggedInError && /not logged in/i.test(error.message),
+			),
 		);
 	});
 

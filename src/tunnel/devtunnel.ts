@@ -13,6 +13,9 @@ import { displayLabel, IDENTITY_LABEL, LAUNCHER_LABEL, PROTOCOL_LABEL, TUNNEL_PO
 
 export class TunnelError extends Error {}
 
+/** The account `devtunnel` acts for is logged out, which only its user can fix. */
+export class NotLoggedInError extends TunnelError {}
+
 export interface DevTunnelCommandResult {
 	readonly status: number | null;
 	readonly signal: NodeJS.Signals | null;
@@ -194,7 +197,7 @@ export class DevTunnelCli {
 	async requireLogin(): Promise<void> {
 		const { value, stdout } = await this.#runJson("user show", ["user", "show", "--json"]);
 		if (decodeLoginStatus(value, stdout) === "logged-out") {
-			throw new TunnelError(
+			throw new NotLoggedInError(
 				[
 					"`devtunnel` is not logged in. Run one of:",
 					"",
