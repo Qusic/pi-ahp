@@ -8,8 +8,8 @@
  * but reject missing or malformed fields that the host relies on.
  */
 
-import { spawnSync } from "node:child_process";
-import { IDENTITY_LABEL, LAUNCHER_LABEL, PROTOCOL_LABEL, TUNNEL_PORT } from "./discovery.ts";
+import { spawn } from "node:child_process";
+import { displayLabel, IDENTITY_LABEL, LAUNCHER_LABEL, PROTOCOL_LABEL, TUNNEL_PORT } from "./discovery.ts";
 
 export class TunnelError extends Error {}
 
@@ -20,7 +20,7 @@ export interface DevTunnelCommandResult {
 	readonly stderr: string;
 }
 
-export type DevTunnelRunner = (args: readonly string[]) => DevTunnelCommandResult;
+export type DevTunnelRunner = (args: readonly string[]) => Promise<DevTunnelCommandResult>;
 
 export interface Tunnel {
 	readonly tunnelId: string;
@@ -42,21 +42,25 @@ function missingCliError(): TunnelError {
 	);
 }
 
-function spawnDevtunnel(args: readonly string[]): DevTunnelCommandResult {
-	const result = spawnSync("devtunnel", [...args], { encoding: "utf8" });
-	if (result.error) {
-		const error = result.error as NodeJS.ErrnoException;
-		if (error.code === "ENOENT") {
-			throw missingCliError();
-		}
-		throw new TunnelError(`failed to start devtunnel:\n${error.message}`);
-	}
-	return {
-		status: result.status,
-		signal: result.signal,
-		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? "",
-	};
+/** Runs a `devtunnel` command without blocking the host, which may be serving clients meanwhile. */
+function runDevtunnel(args: readonly string[]): Promise<DevTunnelCommandResult> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("devtunnel", [...args], { stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+			stdout += chunk;
+		});
+		child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+			stderr += chunk;
+		});
+		child.once("error", (error: NodeJS.ErrnoException) => {
+			reject(
+				error.code === "ENOENT" ? missingCliError() : new TunnelError(`failed to start devtunnel:\n${error.message}`),
+			);
+		});
+		child.once("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
+	});
 }
 
 function failureDetail(result: DevTunnelCommandResult): string {
@@ -167,25 +171,28 @@ function decodePortNumbers(value: Record<string, unknown>, stdout: string): numb
 export class DevTunnelCli {
 	readonly #runner: DevTunnelRunner;
 
-	constructor(runner: DevTunnelRunner = spawnDevtunnel) {
+	constructor(runner: DevTunnelRunner = runDevtunnel) {
 		this.#runner = runner;
 	}
 
-	#run(command: string, args: readonly string[]): DevTunnelCommandResult {
-		const result = this.#runner(args);
+	async #run(command: string, args: readonly string[]): Promise<DevTunnelCommandResult> {
+		const result = await this.#runner(args);
 		if (result.status !== 0) {
 			throw new TunnelError(`devtunnel ${command} failed:\n${failureDetail(result)}`);
 		}
 		return result;
 	}
 
-	#runJson(command: string, args: readonly string[]): { value: Record<string, unknown>; stdout: string } {
-		const result = this.#run(command, args);
+	async #runJson(
+		command: string,
+		args: readonly string[],
+	): Promise<{ value: Record<string, unknown>; stdout: string }> {
+		const result = await this.#run(command, args);
 		return { value: parseObject(command, result.stdout), stdout: result.stdout };
 	}
 
-	requireLogin(): void {
-		const { value, stdout } = this.#runJson("user show", ["user", "show", "--json"]);
+	async requireLogin(): Promise<void> {
+		const { value, stdout } = await this.#runJson("user show", ["user", "show", "--json"]);
 		if (decodeLoginStatus(value, stdout) === "logged-out") {
 			throw new TunnelError(
 				[
@@ -201,8 +208,8 @@ export class DevTunnelCli {
 	}
 
 	/** Returns this host's first labelled tunnel, if a previous run made one. */
-	findTunnel(): Tunnel | undefined {
-		const { value, stdout } = this.#runJson("list", [
+	async findTunnel(): Promise<Tunnel | undefined> {
+		const { value, stdout } = await this.#runJson("list", [
 			"list",
 			"--all-labels",
 			IDENTITY_LABEL,
@@ -217,9 +224,9 @@ export class DevTunnelCli {
 		return found;
 	}
 
-	createTunnel(name: string | undefined): string {
+	async createTunnel(name: string | undefined): Promise<string> {
 		const labels = [LAUNCHER_LABEL, PROTOCOL_LABEL, IDENTITY_LABEL, ...(name ? [name] : [])];
-		const { value, stdout } = this.#runJson("create", [
+		const { value, stdout } = await this.#runJson("create", [
 			"create",
 			"--json",
 			...labels.flatMap((label) => ["-l", label]),
@@ -231,16 +238,38 @@ export class DevTunnelCli {
 	 * Ensures the fixed port exists. It forwards to an HTTP origin: the relay
 	 * terminates TLS, while pi-ahp's local listener speaks HTTP/WebSocket.
 	 */
-	ensurePort(id: string): void {
-		const listed = this.#runJson("port list", ["port", "list", id, "--json"]);
+	async ensurePort(id: string): Promise<void> {
+		const listed = await this.#runJson("port list", ["port", "list", id, "--json"]);
 		if (decodePortNumbers(listed.value, listed.stdout).includes(TUNNEL_PORT)) return;
-		this.#run("port create", ["port", "create", id, "-p", String(TUNNEL_PORT), "--protocol", "http", "--json"]);
+		await this.#run("port create", ["port", "create", id, "-p", String(TUNNEL_PORT), "--protocol", "http", "--json"]);
 	}
 
 	/** Swaps the display label, leaving the identity and protocol labels alone. */
-	rename(id: string, from: string | undefined, to: string): void {
+	async rename(id: string, from: string | undefined, to: string): Promise<void> {
 		const args = ["update", id, "--add-labels", to];
 		if (from) args.push("--remove-labels", from);
-		this.#run("update", args);
+		await this.#run("update", args);
+	}
+
+	/**
+	 * Readies this host's tunnel to be hosted, as on every start: the account
+	 * is logged in, the tunnel is found or created, named `name` if given, and
+	 * has its port. Returns the tunnel's id.
+	 */
+	async prepare(name: string | undefined, log: (message: string) => void): Promise<string> {
+		await this.requireLogin();
+		const existing = await this.findTunnel();
+		if (!existing) {
+			const id = await this.createTunnel(name);
+			log(`tunnel: ${id} (new${name ? `, named ${name}` : ""})`);
+			await this.ensurePort(id);
+			return id;
+		}
+		const current = displayLabel(existing.labels);
+		const renamed = name !== undefined && name !== current;
+		if (renamed) await this.rename(existing.tunnelId, current, name);
+		log(`tunnel: ${existing.tunnelId} (reused${renamed ? `, renamed to ${name}` : ""})`);
+		await this.ensurePort(existing.tunnelId);
+		return existing.tunnelId;
 	}
 }

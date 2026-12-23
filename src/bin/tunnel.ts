@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import { startHost, VERSION } from "../host/serve.ts";
 import { DevTunnelCli, TunnelError } from "../tunnel/devtunnel.ts";
-import { displayLabel, nameLabel, TUNNEL_PORT } from "../tunnel/discovery.ts";
+import { nameLabel, TUNNEL_PORT } from "../tunnel/discovery.ts";
 
 function log(message: string): void {
 	process.stderr.write(`${message}\n`);
@@ -51,27 +51,12 @@ async function main(): Promise<void> {
 	const workingDirectory = flag("--cwd") ?? process.cwd();
 
 	const devtunnel = new DevTunnelCli();
-	devtunnel.requireLogin();
 	const requested = flag("--name");
 	const name = requested ? nameLabel(requested) : undefined;
 	if (requested && !name) {
 		log(`ignoring --name ${requested}: nothing left after removing characters a label cannot hold`);
 	}
-
-	const existing = devtunnel.findTunnel();
-	let qualifiedId: string;
-	if (existing) {
-		qualifiedId = existing.tunnelId;
-		const current = displayLabel(existing.labels);
-		if (name && name !== current) {
-			devtunnel.rename(qualifiedId, current, name);
-		}
-		log(`tunnel: ${qualifiedId} (reused${name && name !== current ? `, renamed to ${name}` : ""})`);
-	} else {
-		qualifiedId = devtunnel.createTunnel(name);
-		log(`tunnel: ${qualifiedId} (new${name ? `, named ${name}` : ""})`);
-	}
-	devtunnel.ensurePort(qualifiedId);
+	const tunnelId = await devtunnel.prepare(name, log);
 
 	// The host must be up before the tunnel forwards to it, or the first client
 	// through the relay hits a closed port.
@@ -84,7 +69,7 @@ async function main(): Promise<void> {
 	log(`listening on 127.0.0.1:${server.port}, working directory: ${workingDirectory}`);
 	log("remote access control: Microsoft Dev Tunnels; local listener: no URL token");
 
-	const host = spawn("devtunnel", ["host", qualifiedId], { stdio: "inherit" });
+	const host = spawn("devtunnel", ["host", tunnelId], { stdio: "inherit" });
 	let stopping = false;
 	let hostFinished = false;
 
