@@ -16,7 +16,7 @@ export class TunnelError extends Error {}
 /** The account `devtunnel` acts for is logged out, which only its user can fix. */
 export class NotLoggedInError extends TunnelError {}
 
-export interface DevTunnelCommandResult {
+export interface CommandResult {
 	readonly status: number | null;
 	readonly signal: NodeJS.Signals | null;
 	readonly stdout: string;
@@ -25,7 +25,7 @@ export interface DevTunnelCommandResult {
 	readonly timedOutAfterMs?: number;
 }
 
-export type DevTunnelRunner = (args: readonly string[]) => Promise<DevTunnelCommandResult>;
+export type DevTunnelRunner = (args: readonly string[]) => Promise<CommandResult>;
 
 export interface Tunnel {
 	readonly tunnelId: string;
@@ -54,17 +54,16 @@ function missingCliError(): TunnelError {
  */
 const COMMAND_TIMEOUT_MS = 30_000;
 
-/**
- * Runs `devtunnel` commands without blocking the host, which may be serving
- * clients meanwhile, ending one that takes longer than `timeoutMs`.
- */
-export function devtunnelRunner(timeoutMs = COMMAND_TIMEOUT_MS): DevTunnelRunner {
-	return (args) => runDevtunnel(args, timeoutMs);
-}
+/** Runs a `devtunnel` command without blocking the host, which may be serving clients meanwhile. */
+const runDevtunnel: DevTunnelRunner = (args) =>
+	runCommand("devtunnel", args, COMMAND_TIMEOUT_MS).catch((error: NodeJS.ErrnoException) => {
+		throw error.code === "ENOENT" ? missingCliError() : new TunnelError(`failed to start devtunnel:\n${error.message}`);
+	});
 
-function runDevtunnel(args: readonly string[], timeoutMs: number): Promise<DevTunnelCommandResult> {
+/** Runs a command, ending it if it takes longer than `timeoutMs`; rejects only if it cannot start. */
+export function runCommand(file: string, args: readonly string[], timeoutMs: number): Promise<CommandResult> {
 	return new Promise((resolve, reject) => {
-		const child = spawn("devtunnel", [...args], { stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(file, [...args], { stdio: ["ignore", "pipe", "pipe"] });
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
@@ -78,11 +77,9 @@ function runDevtunnel(args: readonly string[], timeoutMs: number): Promise<DevTu
 		child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
 			stderr += chunk;
 		});
-		child.once("error", (error: NodeJS.ErrnoException) => {
+		child.once("error", (error) => {
 			clearTimeout(timer);
-			reject(
-				error.code === "ENOENT" ? missingCliError() : new TunnelError(`failed to start devtunnel:\n${error.message}`),
-			);
+			reject(error);
 		});
 		child.once("close", (status, signal) => {
 			clearTimeout(timer);
@@ -91,7 +88,7 @@ function runDevtunnel(args: readonly string[], timeoutMs: number): Promise<DevTu
 	});
 }
 
-function failureDetail(result: DevTunnelCommandResult): string {
+function failureDetail(result: CommandResult): string {
 	const termination = result.signal
 		? `signal ${result.signal}`
 		: result.status === null
@@ -199,11 +196,11 @@ function decodePortNumbers(value: Record<string, unknown>, stdout: string): numb
 export class DevTunnelCli {
 	readonly #runner: DevTunnelRunner;
 
-	constructor(runner: DevTunnelRunner = devtunnelRunner()) {
+	constructor(runner: DevTunnelRunner = runDevtunnel) {
 		this.#runner = runner;
 	}
 
-	async #run(command: string, args: readonly string[]): Promise<DevTunnelCommandResult> {
+	async #run(command: string, args: readonly string[]): Promise<CommandResult> {
 		const result = await this.#runner(args);
 		if (result.timedOutAfterMs !== undefined) {
 			throw new TunnelError(

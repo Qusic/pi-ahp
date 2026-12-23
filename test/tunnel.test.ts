@@ -1,15 +1,15 @@
 /** Dev Tunnel command handling and compatible-client discovery metadata. */
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+	type CommandResult,
 	DevTunnelCli,
-	type DevTunnelCommandResult,
-	devtunnelRunner,
 	NotLoggedInError,
+	runCommand,
 	TunnelError,
 } from "../src/tunnel/devtunnel.ts";
 import {
@@ -22,12 +22,8 @@ import {
 } from "../src/tunnel/discovery.ts";
 import { useEnvironmentVariable } from "./support/environment.ts";
 
-interface FakeResponse {
-	readonly status?: number | null;
-	readonly signal?: NodeJS.Signals | null;
-	readonly stdout?: string;
-	readonly stderr?: string;
-}
+/** What a fake `devtunnel` command answers: by default, it succeeds with no output. */
+type FakeResponse = Partial<CommandResult>;
 
 async function withFakeDevtunnel(
 	responses: readonly FakeResponse[],
@@ -35,16 +31,11 @@ async function withFakeDevtunnel(
 ): Promise<string[][]> {
 	const calls: string[][] = [];
 	let index = 0;
-	const cli = new DevTunnelCli(async (args): Promise<DevTunnelCommandResult> => {
+	const cli = new DevTunnelCli(async (args): Promise<CommandResult> => {
 		const response = responses[index++];
 		if (!response) throw new Error(`unexpected devtunnel call: ${args.join(" ")}`);
 		calls.push([...args]);
-		return {
-			status: response.status === undefined ? 0 : response.status,
-			signal: response.signal ?? null,
-			stdout: response.stdout ?? "",
-			stderr: response.stderr ?? "",
-		};
+		return { status: 0, signal: null, stdout: "", stderr: "", ...response };
 	});
 	await run(cli);
 	assert.equal(index, responses.length, "every fake devtunnel response should be consumed");
@@ -88,18 +79,12 @@ describe("devtunnel account and catalogue", () => {
 		);
 	});
 
-	it("ends a command that does not finish in time", async (t) => {
-		const root = mkdtempSync(join(tmpdir(), "pi-ahp-stuck-devtunnel-"));
-		t.after(() => rmSync(root, { recursive: true, force: true }));
-		writeFileSync(join(root, "devtunnel"), "#!/bin/sh\nexec /bin/sleep 30\n");
-		chmodSync(join(root, "devtunnel"), 0o755);
-		useEnvironmentVariable(t, "PATH", root);
-		await assert.rejects(
-			new DevTunnelCli(devtunnelRunner(200)).requireLogin(),
-			(error: unknown) =>
-				error instanceof TunnelError &&
-				error.message ===
-					"devtunnel user show did not finish within 0.2s; check for a system prompt waiting for an answer",
+	it("ends a command that does not finish in time", async () => {
+		// Long past the timeout, yet ending, should the timeout fail to.
+		const result = await runCommand(process.execPath, ["-e", "setTimeout(() => {}, 10_000)"], 200);
+		assert.deepEqual(
+			{ signal: result.signal, timedOutAfterMs: result.timedOutAfterMs },
+			{ signal: "SIGKILL", timedOutAfterMs: 200 },
 		);
 	});
 
@@ -120,6 +105,10 @@ describe("devtunnel account and catalogue", () => {
 			[{ status: 2, stderr: "credential store failed" }, /user show failed.*credential store failed/su],
 			[{ stdout: "not json" }, /user show returned invalid JSON/su],
 			[{ stdout: "{}" }, /user show returned an unexpected response/su],
+			[
+				{ signal: "SIGKILL", status: null, timedOutAfterMs: 30_000 },
+				/user show did not finish within 30s; check for a system prompt/su,
+			],
 		] as const) {
 			await withFakeDevtunnel([response], (cli) => assert.rejects(cli.requireLogin(), message));
 		}
