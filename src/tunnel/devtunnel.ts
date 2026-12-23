@@ -21,6 +21,8 @@ export interface DevTunnelCommandResult {
 	readonly signal: NodeJS.Signals | null;
 	readonly stdout: string;
 	readonly stderr: string;
+	/** How long the command had when it was ended for not finishing. */
+	readonly timedOutAfterMs?: number;
 }
 
 export type DevTunnelRunner = (args: readonly string[]) => Promise<DevTunnelCommandResult>;
@@ -45,10 +47,29 @@ function missingCliError(): TunnelError {
 	);
 }
 
-/** Runs a `devtunnel` command without blocking the host, which may be serving clients meanwhile. */
-function runDevtunnel(args: readonly string[]): Promise<DevTunnelCommandResult> {
+/**
+ * How long a `devtunnel` command may take. One answers in a few seconds; one
+ * that takes far longer is stuck, as on a system prompt nobody answers, and
+ * would otherwise hold up the tunnel's start or its hosting again for good.
+ */
+const COMMAND_TIMEOUT_MS = 30_000;
+
+/**
+ * Runs `devtunnel` commands without blocking the host, which may be serving
+ * clients meanwhile, ending one that takes longer than `timeoutMs`.
+ */
+export function devtunnelRunner(timeoutMs = COMMAND_TIMEOUT_MS): DevTunnelRunner {
+	return (args) => runDevtunnel(args, timeoutMs);
+}
+
+function runDevtunnel(args: readonly string[], timeoutMs: number): Promise<DevTunnelCommandResult> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("devtunnel", [...args], { stdio: ["ignore", "pipe", "pipe"] });
+		let timedOut = false;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			child.kill("SIGKILL");
+		}, timeoutMs);
 		let stdout = "";
 		let stderr = "";
 		child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
@@ -58,11 +79,15 @@ function runDevtunnel(args: readonly string[]): Promise<DevTunnelCommandResult> 
 			stderr += chunk;
 		});
 		child.once("error", (error: NodeJS.ErrnoException) => {
+			clearTimeout(timer);
 			reject(
 				error.code === "ENOENT" ? missingCliError() : new TunnelError(`failed to start devtunnel:\n${error.message}`),
 			);
 		});
-		child.once("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
+		child.once("close", (status, signal) => {
+			clearTimeout(timer);
+			resolve({ status, signal, stdout, stderr, ...(timedOut ? { timedOutAfterMs: timeoutMs } : {}) });
+		});
 	});
 }
 
@@ -174,12 +199,17 @@ function decodePortNumbers(value: Record<string, unknown>, stdout: string): numb
 export class DevTunnelCli {
 	readonly #runner: DevTunnelRunner;
 
-	constructor(runner: DevTunnelRunner = runDevtunnel) {
+	constructor(runner: DevTunnelRunner = devtunnelRunner()) {
 		this.#runner = runner;
 	}
 
 	async #run(command: string, args: readonly string[]): Promise<DevTunnelCommandResult> {
 		const result = await this.#runner(args);
+		if (result.timedOutAfterMs !== undefined) {
+			throw new TunnelError(
+				`devtunnel ${command} did not finish within ${result.timedOutAfterMs / 1000}s; check for a system prompt waiting for an answer`,
+			);
+		}
 		if (result.status !== 0) {
 			throw new TunnelError(`devtunnel ${command} failed:\n${failureDetail(result)}`);
 		}

@@ -1,11 +1,17 @@
 /** Dev Tunnel command handling and compatible-client discovery metadata. */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { DevTunnelCli, type DevTunnelCommandResult, NotLoggedInError, TunnelError } from "../src/tunnel/devtunnel.ts";
+import {
+	DevTunnelCli,
+	type DevTunnelCommandResult,
+	devtunnelRunner,
+	NotLoggedInError,
+	TunnelError,
+} from "../src/tunnel/devtunnel.ts";
 import {
 	displayLabel,
 	IDENTITY_LABEL,
@@ -79,6 +85,21 @@ describe("devtunnel account and catalogue", () => {
 		await assert.rejects(
 			new DevTunnelCli().requireLogin(),
 			(error: unknown) => error instanceof TunnelError && /not found on PATH/u.test(error.message),
+		);
+	});
+
+	it("ends a command that does not finish in time", async (t) => {
+		const root = mkdtempSync(join(tmpdir(), "pi-ahp-stuck-devtunnel-"));
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		writeFileSync(join(root, "devtunnel"), "#!/bin/sh\nexec /bin/sleep 30\n");
+		chmodSync(join(root, "devtunnel"), 0o755);
+		useEnvironmentVariable(t, "PATH", root);
+		await assert.rejects(
+			new DevTunnelCli(devtunnelRunner(200)).requireLogin(),
+			(error: unknown) =>
+				error instanceof TunnelError &&
+				error.message ===
+					"devtunnel user show did not finish within 0.2s; check for a system prompt waiting for an answer",
 		);
 	});
 
