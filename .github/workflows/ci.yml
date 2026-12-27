@@ -37,8 +37,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: DeterminateSystems/nix-installer-action@v23
-      - run: nix develop -c pnpm install --frozen-lockfile
-      - run: nix develop -c pnpm run release
+      - uses: pnpm/setup@v3
+        with:
+          version: latest
+          runtime: node@lts
+      - run: pnpm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
