@@ -1,6 +1,7 @@
 {
 	"compilerOptions": {
 		"module": "nodenext",
+		"target": "es2025", // Node 24
 
 		// Strictness: everything `@tsconfig/strictest` turns on except
 		// `noPropertyAccessFromIndexSignature`.
