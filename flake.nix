@@ -57,7 +57,7 @@
               inherit (finalAttrs) src;
               inherit pnpm;
               fetcherVersion = 5;
-              hash = "sha256-H6ZlFnDdLoMO4MFVGwYeP4pvyui+/cRNTSiWBoEubn4=";
+              hash = "sha256-4WlWBypz6gIYw83R8yVH/mKiWARPay20nYJWfsRXGjU=";
             };
 
             __structuredAttrs = true;
