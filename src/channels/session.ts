@@ -13,20 +13,22 @@
 import {
 	type ChatSummary,
 	SessionLifecycle,
+	type SessionMetadata,
 	type SessionState,
 	SessionStatus,
 	type SessionSummary,
 	type URI,
 } from "@microsoft/agent-host-protocol";
-import { pathToFileUri } from "../core/uri.ts";
 
-export function initialSessionState(provider: string, title: string, workingDirectory: string): SessionState {
+export type SessionLocation = Pick<SessionMetadata, "workingDirectories" | "project">;
+
+export function initialSessionState(provider: string, title: string, location: SessionLocation): SessionState {
 	return {
 		provider,
 		title,
 		status: SessionStatus.Idle,
 		lifecycle: SessionLifecycle.Creating,
-		workingDirectories: [pathToFileUri(workingDirectory)],
+		...location,
 		activeClients: [],
 		chats: [],
 	};
@@ -114,6 +116,7 @@ export function sessionSummaryOf(
 		modifiedAt: aggregate.modifiedAt ?? createdAt,
 		chats: state.chats.map(({ resource, title }) => ({ resource, title })),
 		...(state.defaultChat ? { defaultChat: state.defaultChat } : {}),
+		...(state.project ? { project: state.project } : {}),
 		...(state.workingDirectories ? { workingDirectories: state.workingDirectories } : {}),
 		...(meta ? { _meta: meta } : {}),
 	};

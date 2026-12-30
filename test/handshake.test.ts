@@ -207,7 +207,7 @@ describe("handshake", () => {
 		const client = await harness.connect();
 		const id = "handshake-retry";
 		const canonical = sessionUri(id);
-		harness.host.store.create(canonical, initialSessionState("pi", "Retry", "/tmp"), "session");
+		harness.host.store.create(canonical, initialSessionState("pi", "Retry", {}), "session");
 		await expectRpcError(
 			client.request("initialize", {
 				channel: ROOT_CHANNEL,

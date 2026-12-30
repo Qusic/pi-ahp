@@ -16,10 +16,10 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { type ListSessionsResult, SessionStatus, type SessionSummary, type URI } from "@microsoft/agent-host-protocol";
 import { chatUri, sessionUri } from "../core/channels.ts";
-import { pathToFileUri } from "../core/uri.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import type { MetadataStore } from "./metadata-store.ts";
 import { PI_PROVIDER } from "./provider.ts";
+import { sessionLocation } from "./session-location.ts";
 import { sessionTitleOf } from "./session-title.ts";
 
 /** Page size when the client does not ask for one. */
@@ -175,7 +175,7 @@ function readSessionSummary(file: SessionFile, metadata: MetadataStore): Session
 		modifiedAt: new Date(file.mtimeMs).toISOString(),
 		chats: [{ resource: chat, title }],
 		defaultChat: chat,
-		...(cwd ? { workingDirectories: [pathToFileUri(cwd)] } : {}),
+		...(cwd ? sessionLocation(cwd) : {}),
 		_meta: { piSessionFile: file.path },
 	};
 }

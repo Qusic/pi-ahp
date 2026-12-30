@@ -172,6 +172,22 @@ describe("session catalogue", () => {
 		assert.deepEqual(await empty.list(undefined, undefined), { items: [] });
 	});
 
+	it("reports the Git project of a session's working directory", async () => {
+		const isolatedRoot = mkdtempSync(join(tmpdir(), "pi-ahp-catalogue-project-"));
+		try {
+			const repository = join(isolatedRoot, "repo");
+			mkdirSync(join(repository, ".git"), { recursive: true });
+			writeFakeSession(isolatedRoot, randomUUID(), { cwd: repository, mtimeSeconds: 1_700_004_000 });
+			const isolated = new PiSessionCatalogue(isolatedRoot, new MetadataStore(join(isolatedRoot, "ahp")));
+
+			const { items } = await isolated.list(undefined, undefined);
+
+			assert.deepEqual(items[0]?.project, { uri: pathToFileUri(repository), displayName: "repo" });
+		} finally {
+			rmSync(isolatedRoot, { recursive: true, force: true });
+		}
+	});
+
 	it("does not return a cached path after its session file is removed", async () => {
 		const isolatedRoot = mkdtempSync(join(tmpdir(), "pi-ahp-catalogue-cache-"));
 		try {

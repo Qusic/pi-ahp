@@ -9,7 +9,8 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { utimesSync } from "node:fs";
+import { mkdirSync, utimesSync } from "node:fs";
+import { basename, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -116,6 +117,22 @@ describe("opening a session from the catalogue", () => {
 			const { result: sessionResult } = await fresh.client.subscribe(sessionUri(fresh.sessionId));
 			const session = must(sessionResult.snapshot).state as SessionState;
 			assert.ok(must(session.chats[0]).status & SessionStatus.Error);
+		} finally {
+			await fresh.close();
+		}
+	});
+
+	it("reports the working directory's Git project in the session and the live catalogue", async () => {
+		const fresh = await startHydratedSessionFixture();
+		try {
+			mkdirSync(join(fresh.workspace, ".git"));
+			const project = { uri: pathToFileUri(fresh.workspace), displayName: basename(fresh.workspace) };
+
+			const { result } = await fresh.client.subscribe(sessionUri(fresh.sessionId));
+			const live = must((await fresh.client.request("listSessions", { channel: ROOT_CHANNEL })).items[0]);
+
+			assert.deepEqual((must(result.snapshot).state as SessionState).project, project);
+			assert.deepEqual(live.project, project);
 		} finally {
 			await fresh.close();
 		}

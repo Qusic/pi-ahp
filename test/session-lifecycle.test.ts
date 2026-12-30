@@ -7,9 +7,9 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import {
 	type ActionEnvelope,
@@ -208,16 +208,18 @@ describe("session lifecycle", () => {
 		assert.equal(error.code, -32002);
 	});
 
-	it("honours a client-supplied working directory", async () => {
+	it("honours a client-supplied working directory and reports its Git project", async () => {
 		const client = await initialized();
 		const other = mkdtempSync(join(tmpdir(), "pi ahp cwd-"));
 		try {
+			mkdirSync(join(other, ".git"));
 			const uri = sessionUri(randomUUID());
 			const workingDirectory = pathToFileUri(other);
 			await client.request("createSession", { channel: uri, workingDirectories: [workingDirectory] });
 
 			const state = harness.host.store.get(uri) as SessionState;
 			assert.deepEqual(state.workingDirectories, [workingDirectory]);
+			assert.deepEqual(state.project, { uri: workingDirectory, displayName: basename(other) });
 		} finally {
 			rmSync(other, { recursive: true, force: true });
 		}

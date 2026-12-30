@@ -23,13 +23,13 @@ import {
 import { chatSummaryOf } from "../channels/chat.ts";
 import { chatIdFromUri, chatUri, sessionIdFromUri, sessionUri } from "../core/channels.ts";
 import type { AhpHost, ChannelHydrator } from "../core/host.ts";
-import { pathToFileUri } from "../core/uri.ts";
 import { customizationsOf, type PiResources } from "./customizations.ts";
 import { rebuildHistoryFromSession } from "./history.ts";
 import type { MetadataStore } from "./metadata-store.ts";
 import { modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { PI_PROVIDER } from "./provider.ts";
 import type { PiSessionCatalogue } from "./session-catalogue.ts";
+import { sessionLocation } from "./session-location.ts";
 import type { SessionOperations } from "./session-operations.ts";
 import { sessionTitleOf } from "./session-title.ts";
 import { initialTurnsWindow } from "./turn-paging.ts";
@@ -194,7 +194,7 @@ export class SessionHydrator implements ChannelHydrator {
 			// The transcript is genuinely available, so the session is ready. It
 			// simply has no agent attached until someone starts a turn.
 			lifecycle: SessionLifecycle.Ready,
-			...(workingDirectory ? { workingDirectories: [pathToFileUri(workingDirectory)] } : {}),
+			...(workingDirectory ? sessionLocation(workingDirectory) : {}),
 			activeClients: [],
 			...(resources ? { customizations: customizationsOf(resources) } : {}),
 			chats: [chatSummaryOf(chatState)],

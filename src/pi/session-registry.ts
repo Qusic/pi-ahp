@@ -45,6 +45,7 @@ import type { MetadataStore } from "./metadata-store.ts";
 import { PI_PROVIDER } from "./provider.ts";
 import type { LiveSessionCatalogueEntry } from "./session-catalogue.ts";
 import { dispatchOlderTurns, loadTruncationTarget, truncationAnchor } from "./session-history.ts";
+import { sessionLocation } from "./session-location.ts";
 import { SessionOperations } from "./session-operations.ts";
 import type { SessionManagerFactory } from "./session-storage.ts";
 import { fallbackSessionTitle, firstUserText, NEW_SESSION_TITLE } from "./session-title.ts";
@@ -410,7 +411,7 @@ export class SessionRegistry {
 		// pi withholds the session file until an assistant message exists; the
 		// manager still owns the target directory and in-memory entry tree now.
 		const sessionManager = this.#options.createSessionManager(workingDirectory, sessionId);
-		this.#host.store.create(uri, initialSessionState(PI_PROVIDER, title, workingDirectory));
+		this.#host.store.create(uri, initialSessionState(PI_PROVIDER, title, sessionLocation(workingDirectory)));
 		const chatChannel = installDefaultChat(this.#host, uri, sessionId, title, this.#options.defaultSelection?.());
 
 		const session: LiveSession = {
