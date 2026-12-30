@@ -28,7 +28,7 @@ import { rebuildHistoryFromSession } from "./history.ts";
 import type { MetadataStore } from "./metadata-store.ts";
 import { modelSelectionId, THINKING_CONFIG_KEY } from "./models.ts";
 import { PI_PROVIDER } from "./provider.ts";
-import type { PiSessionCatalogue } from "./session-catalogue.ts";
+import { type PiSessionCatalogue, storedStatusFlags } from "./session-catalogue.ts";
 import { sessionLocation } from "./session-location.ts";
 import type { SessionOperations } from "./session-operations.ts";
 import { sessionTitleOf } from "./session-title.ts";
@@ -151,9 +151,7 @@ export class SessionHydrator implements ChannelHydrator {
 
 		// Load session flags before registering either channel so I/O failure cannot leave a partial pair.
 		// The session's one chat carries the same flags.
-		const flags =
-			(this.#options.metadata.sessions.get(sessionId, "read") ? SessionStatus.IsRead : 0) |
-			(this.#options.metadata.sessions.get(sessionId, "archive") ? SessionStatus.IsArchived : 0);
+		const flags = storedStatusFlags(this.#options.metadata, sessionId);
 
 		// Which model this conversation was last using. The agent starts only on
 		// the first new turn, so without seeding it here the client's model

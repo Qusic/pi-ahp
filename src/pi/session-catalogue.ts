@@ -141,6 +141,14 @@ function readSessionId(path: string): string | undefined {
 	}
 }
 
+/** The read and archive bits a session and its one chat carry, as this host stored them. */
+export function storedStatusFlags(metadata: MetadataStore, sessionId: string): SessionStatus {
+	return (
+		(metadata.sessions.get(sessionId, "read") ? SessionStatus.IsRead : 0) |
+		(metadata.sessions.get(sessionId, "archive") ? SessionStatus.IsArchived : 0)
+	);
+}
+
 /**
  * Parses one session file into a summary.
  *
@@ -167,10 +175,7 @@ function readSessionSummary(file: SessionFile, metadata: MetadataStore): Session
 		resource: sessionUri(sessionId),
 		provider: PI_PROVIDER,
 		title,
-		status:
-			SessionStatus.Idle |
-			(metadata.sessions.get(sessionId, "read") ? SessionStatus.IsRead : 0) |
-			(metadata.sessions.get(sessionId, "archive") ? SessionStatus.IsArchived : 0),
+		status: SessionStatus.Idle | storedStatusFlags(metadata, sessionId),
 		createdAt: manager.getEntries()[0]?.timestamp ?? new Date(file.mtimeMs).toISOString(),
 		modifiedAt: new Date(file.mtimeMs).toISOString(),
 		chats: [{ resource: chat, title }],
